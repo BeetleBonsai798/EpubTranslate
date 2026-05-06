@@ -26,11 +26,19 @@ Entry point: `python main.py` (also installable as `epub-translate` console scri
 
 **Translation pipeline per chapter**:
 1. SVG preprocessing (BeautifulSoup) → HTML to Markdown (pypandoc) → token-based chunking (tiktoken, `cl100k_base`)
-2. Each chunk: build LLM message list (system prompt + context + previous chapters + text) → call OpenAI-compatible API with provider retry logic → parse JSON response
-3. Extract `translation`, `characters`, `places`, `terms`, `notes`, `toc_entries` from response → update `ContextManager` (persisted to disk as JSON)
+2. Each chunk: build LLM messages (XML-tagged system prompt with role/style/formatting/rules/schema/few-shot example, then a single user message with `<glossary>` + `<text_to_translate>` + `<task>`) → call OpenAI-compatible API with provider retry logic → parse JSON response
+3. Extract `translation`, `characters`, `places`, `terms`, `notes`, `toc_entries` from response → update `ContextManager` (alias-aware merge + dedupe pass)
 4. Reassemble chunks → Markdown to XHTML (pypandoc) → write to `{output}/xhtml/{n}.xhtml`
 
 **Final build**: `EpubRebuilder` loads the original EPUB, injects translated XHTMLs, and `TocTranslationWorker` translates the table of contents in batches.
+
+**Context schema** (concept-oriented, all forms of one concept under one entry):
+- Characters: `{primary: {translated, gender, aliases:[{original,translated}], speech_style}}`
+- Places:     `{primary: {translated, aliases:[{original,translated}]}}`
+- Terms:      `{primary: {translated, category, aliases:[{original,translated}]}}`
+- Notes:      `{key: {category, rule}}` where category is `style | convention | narrative` (broad rendering rules only — never entity-specific).
+
+The update path merges incoming entries by primary OR any alias overlap; renames swap the primary key and demote the old name to an alias. A dedupe pass after each batch catches weak-model failures where the same concept was emitted as two top-level entries (matches by exact name overlap, or CJK substring + shared translated word + non-conflicting gender).
 
 ## Key Modules
 
@@ -53,11 +61,11 @@ Entry point: `python main.py` (also installable as `epub-translate` console scri
 
 Translations are written to `{epub_name}_translated/` at the project root:
 - `xhtml/{n}.xhtml` — Translated chapter files
-- `context/{epub_name}_{characters,places,terms,notes}.json` — Persistent context databases
+- `context/{characters,places,terms,notes,toc}.json` — Persistent context databases (filenames are NOT prefixed with the EPUB name; the per-EPUB folder already disambiguates)
 - `last_session.json` — Resume support
 
 ## Notes
 
 - No test suite exists.
-- The LLM is instructed to return strict JSON containing both the translation and extracted context entities. The `_build_instruction()` method in `translation_worker.py` dynamically assembles the expected JSON schema.
-- `prompts_config.json` controls the base prompt position (before/after context) and all instruction text.
+- The LLM is instructed to return strict JSON containing the translation and extracted context entities. `_build_system_prompt`, `_build_user_message`, and `_build_json_schema` in `translation_worker.py` dynamically assemble the system message (XML-structured) and the per-chunk user message.
+- `prompts_config.json` is decomposed into XML blocks (role / style / formatting / per-field rules / task / few-shot example). It's git-tracked and rarely needs editing.

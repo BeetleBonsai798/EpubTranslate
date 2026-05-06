@@ -13,18 +13,24 @@ from bs4 import BeautifulSoup
 from ..config import OPENROUTER_BASE_URL, DEFAULT_PROVIDERS
 from .context_manager import ContextManager
 from .context_filter import ContextFilter
+from xml.sax.saxutils import quoteattr
+
 from .prompts import (
-    SYSTEM_PROMPT,
-    CHARACTER_INSTRUCTION,
-    PLACES_INSTRUCTION,
-    TERMS_INSTRUCTION,
-    NOTES_DETAILED_INSTRUCTION,
-    NOTES_MANAGEMENT_INSTRUCTION,
-    NOTES_REMINDER,
-    BASE_INSTRUCTION,
-    ENDING_INSTRUCTION,
-    TRANSLATION_INSTRUCTION,
-    TOC_INSTRUCTION
+    SYSTEM_ROLE,
+    SYSTEM_STYLE,
+    SYSTEM_FORMATTING,
+    SYSTEM_OUTPUT_INTRO,
+    SYSTEM_OUTPUT_OUTRO,
+    CHARACTERS_RULE,
+    PLACES_RULE,
+    TERMS_RULE,
+    NOTES_RULE,
+    TRANSLATION_RULE,
+    TOC_RULE,
+    TASK_INSTRUCTION,
+    ALIASES_EXAMPLE,
+    REVISIONS_RULE,
+    REMINDERS,
 )
 from ..utils.token_counter import num_tokens_from_string, split_chapter
 
@@ -47,10 +53,10 @@ class TranslationWorker(QObject):
 
     def __init__(self, output_folder, model, max_tokens_per_chunk,
                  send_previous, previous_chapters, send_previous_chunks, worker_id,
-                 context_mode, notes_mode, power_steering, epub_name, chapter_queue, all_chapters,
+                 context_mode, notes_mode, epub_name, chapter_queue, all_chapters,
                  temperature, max_tokens, frequency_penalty, top_p=1.0, top_k=0, timeout=60.0,
                  providers_list=None, api_key="", epub_book=None, endpoint_config=None,
-                 retries_per_provider=1, embedding_config=None, base_prompt_position='bottom',
+                 retries_per_provider=1, embedding_config=None,
                  toc_map=None, previous_toc_count=10,
                  reasoning_config=None, json_output_mode='off'):
         super().__init__()
@@ -68,7 +74,6 @@ class TranslationWorker(QObject):
         self._is_running = True
         self.context_mode = context_mode
         self.notes_mode = notes_mode
-        self.power_steering = power_steering
         self.epub_name = epub_name
         self.chapter_queue = chapter_queue
         self.all_chapters = all_chapters
@@ -81,7 +86,6 @@ class TranslationWorker(QObject):
         self.top_k = top_k
         self.timeout = timeout
         self.retries_per_provider = retries_per_provider
-        self.base_prompt_position = base_prompt_position
 
         # Reasoning + JSON-output configuration
         self.reasoning_config = reasoning_config or {
@@ -126,7 +130,7 @@ class TranslationWorker(QObject):
 
     def _load_existing_toc_translations(self):
         """Load existing TOC translations from disk for previous TOC context."""
-        toc_path = os.path.join(self.output_folder, "context", f"{self.epub_name}_toc.json")
+        toc_path = os.path.join(self.output_folder, "context", "toc.json")
         if os.path.exists(toc_path):
             try:
                 with open(toc_path, 'r', encoding='utf-8') as f:
@@ -144,7 +148,7 @@ class TranslationWorker(QObject):
         """Save TOC translations to disk (read-merge-write with lock for multi-worker safety)."""
         context_folder = os.path.join(self.output_folder, "context")
         os.makedirs(context_folder, exist_ok=True)
-        toc_path = os.path.join(context_folder, f"{self.epub_name}_toc.json")
+        toc_path = os.path.join(context_folder, "toc.json")
 
         with TranslationWorker._toc_file_lock:
             # Read existing file to merge (another worker may have written)
@@ -601,151 +605,62 @@ class TranslationWorker(QObject):
             self.update_progress.emit("❌ Error: No API key provided\n", self.worker_id, "red")
             return None
 
-        # Build the base messages with conditional JSON instruction placement
-        base_messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-        ]
-
-        # Add context prompts based on enabled modes (with filtering if available)
-        if self.context_mode:
-            if self.context_manager.context_filter_enabled:
-                char_prompt, place_prompt, terms_prompt, match_details = self.context_manager.get_all_relevant_prompts(chunk)
-
-                total_chars_db = len(self.context_manager.characters)
-                total_places_db = len(self.context_manager.places)
-                total_terms_db = len(self.context_manager.terms)
-
-                filter_chars = self.embedding_config.get('filter_characters', False)
-                filter_places = self.embedding_config.get('filter_places', True)
-                filter_terms = self.embedding_config.get('filter_terms', True)
-
-                char_str = f"{len(match_details['characters'])}/{total_chars_db}" if filter_chars else f"all {total_chars_db}"
-                place_str = f"{len(match_details['places'])}/{total_places_db}" if filter_places else f"all {total_places_db}"
-                term_str = f"{len(match_details['terms'])}/{total_terms_db}" if filter_terms else f"all {total_terms_db}"
-
-                self.update_progress.emit(
-                    f"🔍 Context Filter: {char_str} chars, {place_str} places, {term_str} terms\n",
-                    self.worker_id, "blue"
-                )
-
-                if match_details['characters']:
-                    char_info = ", ".join([f"{orig}→{trans} ['{matched}' {mtype}]"
-                                          for orig, trans, matched, mtype in match_details['characters'][:5]])
-                    self.update_progress.emit(f"  📌 Chars: {char_info}\n", self.worker_id, "blue")
-
-                if match_details['places']:
-                    place_info = ", ".join([f"{orig}→{trans} ['{matched}' {mtype}]"
-                                           for orig, trans, matched, mtype in match_details['places'][:5]])
-                    self.update_progress.emit(f"  📍 Places: {place_info}\n", self.worker_id, "blue")
-
-                if match_details['terms']:
-                    term_info = ", ".join([f"{orig}→{trans} ['{matched}' {mtype}]"
-                                          for orig, trans, matched, mtype in match_details['terms'][:5]])
-                    self.update_progress.emit(f"  ⚔️ Terms: {term_info}\n", self.worker_id, "blue")
-
-            else:
-                char_prompt = self.context_manager.get_character_prompt()
-                place_prompt = self.context_manager.get_place_prompt()
-                terms_prompt = self.context_manager.get_terms_prompt()
-
-            if char_prompt:
-                base_messages.append({"role": "user", "content": char_prompt})
-            if place_prompt:
-                base_messages.append({"role": "user", "content": place_prompt})
-            if terms_prompt:
-                base_messages.append({"role": "user", "content": terms_prompt})
-
-        if self.notes_mode:
-            notes_prompt = self.context_manager.get_notes_prompt()
-            if notes_prompt:
-                base_messages.append({"role": "user", "content": notes_prompt})
-
-        # Add previous chapters context
-        if self.send_previous and self.previous_chapter_pairs:
-            self.update_progress.emit(f"📖 Including {len(self.previous_chapter_pairs)} previous chapters as context\n",
-                                      self.worker_id, "blue")
-            for prev_chapter in self.previous_chapter_pairs:
-                base_messages.append({
-                    "role": "user",
-                    "content": f"PREVIOUS CHAPTER {prev_chapter['chapter_number']} (for context only):\n{prev_chapter['original']}"
-                })
-                base_messages.append({
-                    "role": "assistant",
-                    "content": json.dumps({
-                        "translation": prev_chapter['translated']
-                    }, ensure_ascii=False)
-                })
-
-        # Add current chapter's previous chunks for immediate context
-        if self.send_previous_chunks and current_chapter_chunks:
-            self.update_progress.emit(
-                f"🔗 Including {len(current_chapter_chunks)} previous chunks from current chapter\n",
-                self.worker_id, "blue")
-            for prev_chunk, prev_trans in zip(current_chapter_chunks, current_chapter_translations):
-                base_messages.append({
-                    "role": "user",
-                    "content": f"CURRENT CHAPTER - PREVIOUS PART:\n{prev_chunk}"
-                })
-                base_messages.append({
-                    "role": "assistant",
-                    "content": json.dumps({
-                        "translation": prev_trans
-                    }, ensure_ascii=False)
-                })
-
         # Determine TOC entries for this chunk (first chunk only)
         toc_entries = None
         if chunk_index == 1 and chapter_number and chapter_number in self.toc_map:
             toc_entries = self.toc_map[chapter_number]
+        has_toc_in_chunk = bool(toc_entries)
 
-        # Inject TOC context into messages if we have entries
-        if toc_entries:
-            # Add previous TOC translations for naming consistency
-            prev_toc = self._get_previous_toc_entries(chapter_number)
-            toc_message_parts = []
-            if prev_toc:
-                toc_message_parts.append("Previously translated TOC entries (for naming consistency):")
-                for entry in prev_toc:
-                    toc_message_parts.append(f"- {entry['original']} → {entry['translated']}")
-                toc_message_parts.append("")
+        # System message: role + style + formatting + rules + schema + worked example
+        base_messages = [
+            {"role": "system", "content": self._build_system_prompt(has_toc_in_chunk=has_toc_in_chunk)},
+        ]
 
-            toc_message_parts.append("TOC entries for this chapter to translate:")
-            toc_message_parts.append(json.dumps(toc_entries, ensure_ascii=False, indent=2))
-
-            base_messages.append({"role": "user", "content": "\n".join(toc_message_parts)})
-
+        # Previous chapters as conversation pairs (each demonstrates the expected output shape)
+        if self.send_previous and self.previous_chapter_pairs:
             self.update_progress.emit(
-                f"📑 Including {len(toc_entries)} TOC entries for inline translation"
-                + (f" (with {len(prev_toc)} previous for consistency)" if prev_toc else "") + "\n",
+                f"📖 Including {len(self.previous_chapter_pairs)} previous chapters as context\n",
                 self.worker_id, "blue"
             )
+            for prev in self.previous_chapter_pairs:
+                user_block = (
+                    f"<text_to_translate chapter={quoteattr(str(prev['chapter_number']))}>\n"
+                    f"{prev['original']}\n"
+                    f"</text_to_translate>\n\n"
+                    f"{TASK_INSTRUCTION}"
+                )
+                base_messages.append({"role": "user", "content": user_block})
+                base_messages.append({
+                    "role": "assistant",
+                    "content": json.dumps({"translation": prev['translated']}, ensure_ascii=False)
+                })
 
-        # Build instruction
-        instruction, json_format_instruction, context_notes_system_instruction = self._build_instruction(toc_entries=toc_entries)
+        # Previous chunks of current chapter
+        if self.send_previous_chunks and current_chapter_chunks:
+            self.update_progress.emit(
+                f"🔗 Including {len(current_chapter_chunks)} previous chunks from current chapter\n",
+                self.worker_id, "blue"
+            )
+            for prev_chunk, prev_trans in zip(current_chapter_chunks, current_chapter_translations):
+                user_block = (
+                    f"<text_to_translate>\n{prev_chunk}\n</text_to_translate>\n\n"
+                    f"{TASK_INSTRUCTION}"
+                )
+                base_messages.append({"role": "user", "content": user_block})
+                base_messages.append({
+                    "role": "assistant",
+                    "content": json.dumps({"translation": prev_trans}, ensure_ascii=False)
+                })
 
-        # If power_steering is disabled, add JSON format and context/notes instructions to system prompt
-        # If power_steering is enabled, they stay in the user instruction (default behavior)
-        if not self.power_steering:
-            system_additions = ""
-            if context_notes_system_instruction:
-                system_additions += "\n\n" + context_notes_system_instruction
-            system_additions += "\n\n" + json_format_instruction
-            base_messages[0]["content"] = base_messages[0]["content"] + system_additions
-
-        # When base prompt position is 'top', insert it before the raw text
-        if self.base_prompt_position == 'top':
-            base_messages.append({"role": "user", "content": BASE_INSTRUCTION})
-
-        # Add current chunk to translate
-        base_messages.extend([
-            {"role": "user", "content": f"CURRENT CHAPTER - TEXT TO TRANSLATE:\n```[START]\n{chunk}\n```[END]"},
-            {"role": "user", "content": instruction},
-        ])
+        # Final user message: glossary + (TOC) + text + task
+        base_messages.append({
+            "role": "user",
+            "content": self._build_user_message(chunk, chapter_number, toc_entries),
+        })
 
         # Attempt translation with provider fallback
         self._last_toc_response = None
-        has_toc = bool(toc_entries)
-        result = self._attempt_translation(base_messages, has_toc=has_toc)
+        result = self._attempt_translation(base_messages, has_toc=has_toc_in_chunk)
 
         # Process inline TOC entries from response
         if result and toc_entries and self._last_toc_response and chapter_number:
@@ -764,203 +679,393 @@ class TranslationWorker(QObject):
 
         return result
 
-    def _build_instruction(self, toc_entries=None):
-        """Build comprehensive instruction for translation.
+    def _build_system_prompt(self, has_toc_in_chunk: bool) -> str:
+        """Assemble the system message: role + style + formatting + rules + schema."""
+        parts = [SYSTEM_ROLE, SYSTEM_STYLE, SYSTEM_FORMATTING]
 
-        Args:
-            toc_entries: Optional list of TOC entries for this chapter (first chunk only).
-        """
-        # Create the JSON schema based on enabled modes
-        json_schema = {}
-
-        # Only include context fields if context_mode is enabled
         if self.context_mode:
-            json_schema["characters"] = [
-                {
-                    "original": "original_name",
-                    "translated": "translated_name",
-                    "gender": "male/female/not_clear"
-                }
-            ]
-            json_schema["places"] = [
-                {
-                    "original": "original_place",
-                    "translated": "translated_place"
-                }
-            ]
-            json_schema["terms"] = [
-                {
-                    "original": "original_term",
-                    "translated": "translated_term",
-                    "category": "spell/weapon/skill/technique/ability/item/artifact/race/other"
-                }
-            ]
-
-        # Only include notes if notes_mode is enabled
+            parts.extend([CHARACTERS_RULE, PLACES_RULE, TERMS_RULE, ALIASES_EXAMPLE, REVISIONS_RULE])
         if self.notes_mode:
-            json_schema["notes"] = [
-                {
-                    "action": "add/update/delete",
-                    "key": "short_identifier",
-                    "note": "brief_note_content (not needed for delete action)"
-                }
-            ]
+            parts.append(NOTES_RULE)
+        parts.append(TRANSLATION_RULE)
+        if has_toc_in_chunk:
+            parts.append(TOC_RULE)
 
-        # Always include translation
-        json_schema["translation"] = "the_translated_text_here"
+        schema_template = self._build_response_schema_template(has_toc=has_toc_in_chunk)
+        schema_block = (
+            SYSTEM_OUTPUT_INTRO + "\n\n```json\n"
+            + json.dumps(schema_template, indent=2, ensure_ascii=False)
+            + "\n```\n"
+            + SYSTEM_OUTPUT_OUTRO
+        )
+        parts.append(schema_block)
 
-        # Include toc_entries in schema if TOC entries are provided for this chunk
-        has_toc = toc_entries is not None and len(toc_entries) > 0
-        if has_toc:
-            json_schema["toc_entries"] = [
-                {
-                    "original": "original_toc_title",
-                    "translated": "translated_toc_title"
-                }
-            ]
+        return "\n\n".join(parts)
 
-        # Build the comprehensive instruction
-        instruction_parts = []
-        context_notes_instruction_parts = []  # For power steering
-        instruction_number = 1
+    def _build_user_message(self, chunk, chapter_number, toc_entries):
+        """Single XML-tagged user message: <glossary> + (TOC) + <text_to_translate> + <task>."""
+        parts = []
 
-        # Context mode instructions - only add if enabled
+        glossary_blocks = []
         if self.context_mode:
-            character_instruction = CHARACTER_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(character_instruction)
-            context_notes_instruction_parts.append(character_instruction)
-            instruction_number += 1
+            if self.context_manager.context_filter_enabled:
+                char_prompt, place_prompt, terms_prompt, match_details = (
+                    self.context_manager.get_all_relevant_prompts(chunk)
+                )
+                self._emit_filter_summary(match_details)
+            else:
+                char_prompt = self.context_manager.get_character_prompt()
+                place_prompt = self.context_manager.get_place_prompt()
+                terms_prompt = self.context_manager.get_terms_prompt()
 
-            places_instruction = PLACES_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(places_instruction)
-            context_notes_instruction_parts.append(places_instruction)
-            instruction_number += 1
+            for block in (char_prompt, place_prompt, terms_prompt):
+                if block:
+                    glossary_blocks.append(block)
 
-            terms_instruction = TERMS_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(terms_instruction)
-            context_notes_instruction_parts.append(terms_instruction)
-            instruction_number += 1
-
-        # Refined notes mode instructions - only add if enabled
         if self.notes_mode:
-            notes_detailed_instruction = NOTES_DETAILED_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(notes_detailed_instruction)
-            context_notes_instruction_parts.append(notes_detailed_instruction)
-            instruction_number += 1
+            notes_prompt = self.context_manager.get_notes_prompt()
+            if notes_prompt:
+                glossary_blocks.append(notes_prompt)
 
-        translation_instr = TRANSLATION_INSTRUCTION.format(number=instruction_number)
-        instruction_parts.append(translation_instr)
-        context_notes_instruction_parts.append(translation_instr)
-        instruction_number += 1
+        if glossary_blocks:
+            parts.append("<glossary>\n" + "\n\n".join(glossary_blocks) + "\n</glossary>")
 
-        # TOC instruction - only when TOC entries are provided
-        if has_toc:
-            toc_instr = TOC_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(toc_instr)
-            context_notes_instruction_parts.append(toc_instr)
+        if toc_entries:
+            prev_toc = self._get_previous_toc_entries(chapter_number)
+            if prev_toc:
+                prev_lines = [
+                    f"  <entry original={quoteattr(e['original'])} translated={quoteattr(e['translated'])}/>"
+                    for e in prev_toc
+                ]
+                parts.append(
+                    "<previous_toc_translations>\n" + "\n".join(prev_lines) + "\n</previous_toc_translations>"
+                )
 
-        notes_instruction = ""
-        if self.notes_mode:
-            notes_instruction = NOTES_MANAGEMENT_INSTRUCTION
-            context_notes_instruction_parts.append(notes_instruction)
+            parts.append(
+                "<toc_to_translate>\n"
+                + json.dumps(toc_entries, ensure_ascii=False, indent=2)
+                + "\n</toc_to_translate>"
+            )
 
-        # JSON format instruction - this will be conditionally placed
-        notes_reminder = ""
-        if self.notes_mode:
-            notes_reminder = NOTES_REMINDER
+            self.update_progress.emit(
+                f"📑 Including {len(toc_entries)} TOC entries for inline translation"
+                + (f" (with {len(prev_toc)} previous for consistency)" if prev_toc else "") + "\n",
+                self.worker_id, "blue"
+            )
 
-        json_format_instruction = (
-            f"Respond in utf-8 encoding with ONLY a VALID JSON object in this format:\n"
-            f"```json\n{json.dumps(json_schema, indent=2, ensure_ascii=False)}\n```\n"
-            f"{notes_reminder}"
+        parts.append(f"<text_to_translate>\n{chunk}\n</text_to_translate>")
+        parts.append(TASK_INSTRUCTION)
+        if self.context_mode:
+            parts.append(REMINDERS)
+
+        return "\n\n".join(parts)
+
+    def _emit_filter_summary(self, match_details):
+        """Emit progress lines summarising what the context filter let through."""
+        total_chars_db = len(self.context_manager.characters)
+        total_places_db = len(self.context_manager.places)
+        total_terms_db = len(self.context_manager.terms)
+
+        filter_chars = self.embedding_config.get('filter_characters', False)
+        filter_places = self.embedding_config.get('filter_places', True)
+        filter_terms = self.embedding_config.get('filter_terms', True)
+
+        char_str = f"{len(match_details['characters'])}/{total_chars_db}" if filter_chars else f"all {total_chars_db}"
+        place_str = f"{len(match_details['places'])}/{total_places_db}" if filter_places else f"all {total_places_db}"
+        term_str = f"{len(match_details['terms'])}/{total_terms_db}" if filter_terms else f"all {total_terms_db}"
+
+        self.update_progress.emit(
+            f"🔍 Context Filter: {char_str} chars, {place_str} places, {term_str} terms\n",
+            self.worker_id, "blue"
         )
 
-        # Build context and notes instructions for system prompt (when power steering enabled)
-        context_notes_system_instruction = ""
-        if context_notes_instruction_parts:
-            context_notes_system_instruction = (
-                f"ALWAYS list in this EXACT ORDER:\n"
-                f"{''.join(context_notes_instruction_parts)}\n"
+        if match_details['characters']:
+            char_info = ", ".join(
+                f"{orig}→{trans} ['{matched}' {mtype}]"
+                for orig, trans, matched, mtype in match_details['characters'][:5]
             )
+            self.update_progress.emit(f"  📌 Chars: {char_info}\n", self.worker_id, "blue")
 
-        # Build the full instruction
-        # If power_steering is enabled, include JSON format and context/notes instructions in user instruction (default behavior)
-        # If power_steering is disabled, exclude them from user instruction (they go in system prompt)
-        # Only include BASE_INSTRUCTION in the final instruction when position is 'bottom'
-        # When 'top', it's sent as a separate message before the raw text in translate_chunk()
-        # When 'off', it's excluded entirely
-        include_base_in_instruction = self.base_prompt_position == 'bottom'
-        base_instruction = BASE_INSTRUCTION if include_base_in_instruction else ""
-
-        if self.power_steering:
-            full_instruction = (
-                base_instruction +
-                f"ALWAYS list in this EXACT ORDER:\n"
-                f"{''.join(instruction_parts)}\n"
-                f"{notes_instruction}\n"
-                f"{json_format_instruction}\n"
-                f"{ENDING_INSTRUCTION}"
+        if match_details['places']:
+            place_info = ", ".join(
+                f"{orig}→{trans} ['{matched}' {mtype}]"
+                for orig, trans, matched, mtype in match_details['places'][:5]
             )
-        else:
-            full_instruction = base_instruction + ENDING_INSTRUCTION
+            self.update_progress.emit(f"  📍 Places: {place_info}\n", self.worker_id, "blue")
 
-        return full_instruction, json_format_instruction, context_notes_system_instruction
+        if match_details['terms']:
+            term_info = ", ".join(
+                f"{orig}→{trans} ['{matched}' {mtype}]"
+                for orig, trans, matched, mtype in match_details['terms'][:5]
+            )
+            self.update_progress.emit(f"  ⚔️ Terms: {term_info}\n", self.worker_id, "blue")
+
+    def _build_response_schema_template(self, has_toc=False):
+        """Shape template embedded in the system prompt to teach the model the JSON shape.
+
+        For characters/places/terms each array shows THREE example shapes — one per action —
+        so the model can pattern-match. The model only emits the shape that matches its
+        chosen action; it does NOT emit all three for every entity.
+        """
+        template = {}
+
+        if self.context_mode:
+            template["characters"] = [
+                {
+                    "action": "add",
+                    "original": "<source full name — REQUIRED>",
+                    "translated": "<English full name — REQUIRED>",
+                    "gender": "male | female | not_clear — REQUIRED",
+                    "aliases": [
+                        {"original": "<alt source form>", "translated": "<alt English form>"}
+                    ],
+                    "speech_style": "<distinctive style or empty string — REQUIRED>"
+                },
+                {
+                    "action": "exists",
+                    "original": "<the form you saw in this chunk — REQUIRED>",
+                    "translated": "<English of that form — REQUIRED>"
+                },
+                {
+                    "action": "update",
+                    "original": "<new primary on rename, else same as glossary — REQUIRED>",
+                    "<changed_field>": "<include ONLY the field(s) you are changing: translated / gender / aliases / speech_style. Omit unchanged fields.>"
+                }
+            ]
+            template["places"] = [
+                {
+                    "action": "add",
+                    "original": "<source full name — REQUIRED>",
+                    "translated": "<English full name — REQUIRED>",
+                    "aliases": [
+                        {"original": "<alt source form>", "translated": "<alt English form>"}
+                    ]
+                },
+                {
+                    "action": "exists",
+                    "original": "<the form you saw in this chunk — REQUIRED>",
+                    "translated": "<English of that form — REQUIRED>"
+                },
+                {
+                    "action": "update",
+                    "original": "<new primary on rename, else same — REQUIRED>",
+                    "<changed_field>": "<include ONLY translated or aliases that you are changing>"
+                }
+            ]
+            template["terms"] = [
+                {
+                    "action": "add",
+                    "original": "<source term — REQUIRED>",
+                    "translated": "<English term — REQUIRED>",
+                    "category": "spell | weapon | skill | technique | ability | item | artifact | race | other — REQUIRED",
+                    "aliases": [
+                        {"original": "<alt source form>", "translated": "<alt English form>"}
+                    ]
+                },
+                {
+                    "action": "exists",
+                    "original": "<the form you saw in this chunk — REQUIRED>",
+                    "translated": "<English of that form — REQUIRED>"
+                },
+                {
+                    "action": "update",
+                    "original": "<new primary on rename, else same — REQUIRED>",
+                    "<changed_field>": "<include ONLY translated / category / aliases that you are changing>"
+                }
+            ]
+
+        if self.notes_mode:
+            template["notes"] = [
+                {
+                    "action": "add | update | delete",
+                    "key": "<short identifier>",
+                    "category": "style | convention | narrative",
+                    "rule": "<the convention rule>"
+                }
+            ]
+
+        template["translation"] = "<the complete translated text in Markdown>"
+
+        if has_toc:
+            template["toc_entries"] = [
+                {"original": "<original toc title>", "translated": "<translated toc title>"}
+            ]
+
+        if self.context_mode:
+            template["incorrect_context_fixes_in_current_response"] = {
+                "characters": [
+                    {
+                        "action": "update",
+                        "original": "<original you emitted in characters[] above — REQUIRED>",
+                        "<changed_field>": "<include only fields you're changing: translated / gender / aliases / speech_style>"
+                    },
+                    {
+                        "action": "delete",
+                        "original": "<original of an entry you ADDED in this response — REQUIRED>"
+                    }
+                ],
+                "places": [
+                    {
+                        "action": "update",
+                        "original": "<original you emitted in places[] above — REQUIRED>",
+                        "<changed_field>": "<include only translated or aliases>"
+                    },
+                    {
+                        "action": "delete",
+                        "original": "<original of an entry you ADDED in this response — REQUIRED>"
+                    }
+                ],
+                "terms": [
+                    {
+                        "action": "update",
+                        "original": "<original you emitted in terms[] above — REQUIRED>",
+                        "<changed_field>": "<include only translated / category / aliases>"
+                    },
+                    {
+                        "action": "delete",
+                        "original": "<original of an entry you ADDED in this response — REQUIRED>"
+                    }
+                ]
+            }
+
+        return template
 
     def _build_json_schema(self, has_toc=False):
-        """Build a JSON schema for OpenRouter structured outputs (strict mode).
+        """Build a strict JSON schema for OpenRouter structured outputs.
 
-        Mirrors the field set in _build_instruction so the model returns the same
-        shape we already parse downstream. Strict mode requires every property to
-        appear in `required` and `additionalProperties: false` everywhere.
+        Each entity type uses oneOf with three branches keyed on `action`:
+        - 'add'    → all fields required (full record)
+        - 'exists' → minimal: action + original + aliases (other fields forbidden)
+        - 'update' → all fields required (workaround: OpenAI strict mode requires every
+                     listed property to be in `required`, so we can't make individual
+                     fields optional within one branch). Token cost equal to 'add'.
+
+        Notes use a flat schema (action+key+category+rule all required); 'delete' actions
+        will set rule/category to placeholder values which the server-side validator
+        accepts and ignores.
         """
+        alias_item = {
+            "type": "object",
+            "properties": {
+                "original": {"type": "string"},
+                "translated": {"type": "string"},
+            },
+            "required": ["original", "translated"],
+            "additionalProperties": False,
+        }
+
         properties = {}
         required = []
 
         if self.context_mode:
+            char_full_props = {
+                "original": {"type": "string"},
+                "translated": {"type": "string"},
+                "gender": {"type": "string", "enum": ["male", "female", "not_clear"]},
+                "aliases": {"type": "array", "items": alias_item},
+                "speech_style": {"type": "string"},
+            }
+            char_full_required = ["action", "original", "translated", "gender", "aliases", "speech_style"]
+            char_add = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "add"}, **char_full_props},
+                "required": char_full_required,
+                "additionalProperties": False,
+            }
+            char_exists = {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "const": "exists"},
+                    "original": {"type": "string"},
+                    "translated": {"type": "string"},
+                },
+                "required": ["action", "original", "translated"],
+                "additionalProperties": False,
+            }
+            char_update = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "update"}, **char_full_props},
+                "required": char_full_required,
+                "additionalProperties": False,
+            }
             properties["characters"] = {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "original": {"type": "string"},
-                        "translated": {"type": "string"},
-                        "gender": {"type": "string", "enum": ["male", "female", "not_clear"]},
-                    },
-                    "required": ["original", "translated", "gender"],
-                    "additionalProperties": False,
+                "items": {"oneOf": [char_add, char_exists, char_update]},
+            }
+
+            place_full_props = {
+                "original": {"type": "string"},
+                "translated": {"type": "string"},
+                "aliases": {"type": "array", "items": alias_item},
+            }
+            place_full_required = ["action", "original", "translated", "aliases"]
+            place_add = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "add"}, **place_full_props},
+                "required": place_full_required,
+                "additionalProperties": False,
+            }
+            place_exists = {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "const": "exists"},
+                    "original": {"type": "string"},
+                    "translated": {"type": "string"},
                 },
+                "required": ["action", "original", "translated"],
+                "additionalProperties": False,
+            }
+            place_update = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "update"}, **place_full_props},
+                "required": place_full_required,
+                "additionalProperties": False,
             }
             properties["places"] = {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "original": {"type": "string"},
-                        "translated": {"type": "string"},
-                    },
-                    "required": ["original", "translated"],
-                    "additionalProperties": False,
+                "items": {"oneOf": [place_add, place_exists, place_update]},
+            }
+
+            term_full_props = {
+                "original": {"type": "string"},
+                "translated": {"type": "string"},
+                "category": {
+                    "type": "string",
+                    "enum": [
+                        "spell", "weapon", "skill", "technique",
+                        "ability", "item", "artifact", "race", "other",
+                    ],
                 },
+                "aliases": {"type": "array", "items": alias_item},
+            }
+            term_full_required = ["action", "original", "translated", "category", "aliases"]
+            term_add = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "add"}, **term_full_props},
+                "required": term_full_required,
+                "additionalProperties": False,
+            }
+            term_exists = {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "const": "exists"},
+                    "original": {"type": "string"},
+                    "translated": {"type": "string"},
+                },
+                "required": ["action", "original", "translated"],
+                "additionalProperties": False,
+            }
+            term_update = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "update"}, **term_full_props},
+                "required": term_full_required,
+                "additionalProperties": False,
             }
             properties["terms"] = {
                 "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "original": {"type": "string"},
-                        "translated": {"type": "string"},
-                        "category": {
-                            "type": "string",
-                            "enum": [
-                                "spell", "weapon", "skill", "technique",
-                                "ability", "item", "artifact", "race", "other",
-                            ],
-                        },
-                    },
-                    "required": ["original", "translated", "category"],
-                    "additionalProperties": False,
-                },
+                "items": {"oneOf": [term_add, term_exists, term_update]},
             }
+
             required.extend(["characters", "places", "terms"])
 
         if self.notes_mode:
@@ -971,9 +1076,10 @@ class TranslationWorker(QObject):
                     "properties": {
                         "action": {"type": "string", "enum": ["add", "update", "delete"]},
                         "key": {"type": "string"},
-                        "note": {"type": "string"},
+                        "category": {"type": "string", "enum": ["style", "convention", "narrative"]},
+                        "rule": {"type": "string"},
                     },
-                    "required": ["action", "key", "note"],
+                    "required": ["action", "key", "category", "rule"],
                     "additionalProperties": False,
                 },
             }
@@ -996,6 +1102,67 @@ class TranslationWorker(QObject):
                 },
             }
             required.append("toc_entries")
+
+        if self.context_mode:
+            # Revision shapes use the same all-fields-required workaround as primary
+            # update entries (OpenAI strict mode forbids optional fields). Token cost
+            # is comparable; revisions are expected to be empty most of the time.
+            char_rev_update = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "update"}, **char_full_props},
+                "required": char_full_required,
+                "additionalProperties": False,
+            }
+            char_rev_delete = {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "const": "delete"},
+                    "original": {"type": "string"},
+                },
+                "required": ["action", "original"],
+                "additionalProperties": False,
+            }
+            place_rev_update = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "update"}, **place_full_props},
+                "required": place_full_required,
+                "additionalProperties": False,
+            }
+            place_rev_delete = {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "const": "delete"},
+                    "original": {"type": "string"},
+                },
+                "required": ["action", "original"],
+                "additionalProperties": False,
+            }
+            term_rev_update = {
+                "type": "object",
+                "properties": {"action": {"type": "string", "const": "update"}, **term_full_props},
+                "required": term_full_required,
+                "additionalProperties": False,
+            }
+            term_rev_delete = {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "const": "delete"},
+                    "original": {"type": "string"},
+                },
+                "required": ["action", "original"],
+                "additionalProperties": False,
+            }
+            properties["incorrect_context_fixes_in_current_response"] = {
+                "type": "object",
+                "properties": {
+                    "characters": {"type": "array", "items": {"oneOf": [char_rev_update, char_rev_delete]}},
+                    "places": {"type": "array", "items": {"oneOf": [place_rev_update, place_rev_delete]}},
+                    "terms": {"type": "array", "items": {"oneOf": [term_rev_update, term_rev_delete]}},
+                },
+                "required": ["characters", "places", "terms"],
+                "additionalProperties": False,
+            }
+            required.append("incorrect_context_fixes_in_current_response")
 
         return {
             "name": "translation_response",
@@ -1125,6 +1292,24 @@ class TranslationWorker(QObject):
                             "X-Title": "EpubTranslate"
                         }
 
+                    # Dump the exact payload going to the LLM for inspection.
+                    source_label = current_provider if current_provider else endpoint_label
+                    print(
+                        f"\n{'=' * 78}\n"
+                        f"[LLM REQUEST] worker={self.worker_id} model={self.model} "
+                        f"source={source_label} attempt={attempt_num}\n"
+                        f"{'=' * 78}",
+                        flush=True,
+                    )
+                    for idx, msg in enumerate(messages_for_provider):
+                        print(
+                            f"\n--- message {idx + 1}/{len(messages_for_provider)} "
+                            f"| role={msg.get('role')} ---\n"
+                            f"{msg.get('content', '')}",
+                            flush=True,
+                        )
+                    print(f"\n{'=' * 78}\n", flush=True)
+
                     stream = client.chat.completions.create(
                         timeout=self.timeout,
                         extra_headers=extra_headers if extra_headers else None,
@@ -1230,15 +1415,40 @@ class TranslationWorker(QObject):
 
                         # Update all lists based on enabled modes
                         if self.context_mode:
+                            chars_added = set()
+                            chars_updated = set()
+                            places_added = set()
+                            places_updated = set()
+                            terms_added = set()
+                            terms_updated = set()
+
                             if 'characters' in json_data:
-                                self.context_manager.update_characters(json_data['characters'])
+                                chars_added, chars_updated = self.context_manager.update_characters(json_data['characters'])
                                 self.characters_updated.emit()
                             if 'places' in json_data:
-                                self.context_manager.update_places(json_data['places'])
+                                places_added, places_updated = self.context_manager.update_places(json_data['places'])
                                 self.places_updated.emit()
                             if 'terms' in json_data:
-                                self.context_manager.update_terms(json_data['terms'])
+                                terms_added, terms_updated = self.context_manager.update_terms(json_data['terms'])
                                 self.terms_updated.emit()
+
+                            # Post-translation revisions: model fixes/removes entries it
+                            # itself added/updated above. Server gates by the tracking
+                            # sets, so revisions targeting glossary entries are dropped.
+                            revisions = json_data.get('incorrect_context_fixes_in_current_response') or {}
+                            if isinstance(revisions, dict):
+                                char_revs = revisions.get('characters') or []
+                                place_revs = revisions.get('places') or []
+                                term_revs = revisions.get('terms') or []
+                                if char_revs:
+                                    self.context_manager.revise_characters(char_revs, chars_added, chars_updated)
+                                    self.characters_updated.emit()
+                                if place_revs:
+                                    self.context_manager.revise_places(place_revs, places_added, places_updated)
+                                    self.places_updated.emit()
+                                if term_revs:
+                                    self.context_manager.revise_terms(term_revs, terms_added, terms_updated)
+                                    self.terms_updated.emit()
 
                         if self.notes_mode and 'notes' in json_data:
                             self.context_manager.update_notes(

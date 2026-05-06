@@ -604,30 +604,12 @@ class EpubTranslatorApp(QMainWindow):
         # Context options
         self.context_mode_check = QCheckBox("Context Mode (Characters, Places, Terms)")
         self.notes_mode_check = QCheckBox("Translation Notes Mode")
-        self.power_steering_check = QCheckBox("Power Steering (JSON instructions in user prompt)")
         self.send_previous_check = QCheckBox("Send Previous Chapters")
         self.send_previous_chunks_check = QCheckBox("Send Previous Chunks")
         settings_layout.addWidget(self.context_mode_check)
         settings_layout.addWidget(self.notes_mode_check)
-        settings_layout.addWidget(self.power_steering_check)
         settings_layout.addWidget(self.send_previous_check)
         settings_layout.addWidget(self.send_previous_chunks_check)
-
-        # Base prompt position
-        base_prompt_layout = QHBoxLayout()
-        base_prompt_layout.addWidget(QLabel("Base Prompt:"))
-        self.base_prompt_combo = QComboBox()
-        self.base_prompt_combo.addItem("Off", "off")
-        self.base_prompt_combo.addItem("Before Raw (Top)", "top")
-        self.base_prompt_combo.addItem("After Raw (Bottom)", "bottom")
-        self.base_prompt_combo.setToolTip(
-            "Off: Exclude the base translation instruction\n"
-            "Before Raw: Send base instruction after context, before the raw text\n"
-            "After Raw: Send base instruction after the raw text (default)"
-        )
-        base_prompt_layout.addWidget(self.base_prompt_combo)
-        base_prompt_layout.addStretch()
-        settings_layout.addLayout(base_prompt_layout)
 
         # Previous chapters count
         prev_layout = QHBoxLayout()
@@ -812,15 +794,10 @@ class EpubTranslatorApp(QMainWindow):
         # Context options
         self.context_mode_check.setChecked(self.config.get('context_mode', False))
         self.notes_mode_check.setChecked(self.config.get('notes_mode', False))
-        self.power_steering_check.setChecked(self.config.get('power_steering', False))
         self.send_previous_check.setChecked(self.config.get('send_previous', False))
         self.previous_chapters_spin.setValue(self.config.get('previous_chapters', 1))
         self.send_previous_chunks_check.setChecked(self.config.get('send_previous_chunks', True))
         self.previous_toc_spin.setValue(self.config.get('previous_toc_count', 10))
-        base_prompt_pos = self.config.get('base_prompt_position', 'bottom')
-        index = self.base_prompt_combo.findData(base_prompt_pos)
-        if index >= 0:
-            self.base_prompt_combo.setCurrentIndex(index)
 
         # Concurrency
         self.concurrency_spin.setValue(self.config.get('concurrent_workers', 3))
@@ -902,12 +879,10 @@ class EpubTranslatorApp(QMainWindow):
         # Context options
         config['context_mode'] = self.context_mode_check.isChecked()
         config['notes_mode'] = self.notes_mode_check.isChecked()
-        config['power_steering'] = self.power_steering_check.isChecked()
         config['send_previous'] = self.send_previous_check.isChecked()
         config['previous_chapters'] = self.previous_chapters_spin.value()
         config['send_previous_chunks'] = self.send_previous_chunks_check.isChecked()
         config['previous_toc_count'] = self.previous_toc_spin.value()
-        config['base_prompt_position'] = self.base_prompt_combo.currentData()
 
         # Concurrency
         config['concurrent_workers'] = self.concurrency_spin.value()
@@ -1401,11 +1376,11 @@ class EpubTranslatorApp(QMainWindow):
 
             # Update file paths
             context_folder = os.path.join(output_folder, "context")
-            self.current_character_file = os.path.join(context_folder, f"{epub_name}_characters.json")
-            self.current_place_file = os.path.join(context_folder, f"{epub_name}_places.json")
-            self.current_terms_file = os.path.join(context_folder, f"{epub_name}_terms.json")
-            self.current_notes_file = os.path.join(context_folder, f"{epub_name}_notes.json")
-            self.current_toc_file = os.path.join(context_folder, f"{epub_name}_toc.json")
+            self.current_character_file = os.path.join(context_folder, "characters.json")
+            self.current_place_file = os.path.join(context_folder, "places.json")
+            self.current_terms_file = os.path.join(context_folder, "terms.json")
+            self.current_notes_file = os.path.join(context_folder, "notes.json")
+            self.current_toc_file = os.path.join(context_folder, "toc.json")
 
             # Update chapter overview
             self.chapter_overview.update_epub_info(epub_path, self.chapters, epub_name)
@@ -1528,11 +1503,11 @@ class EpubTranslatorApp(QMainWindow):
 
         # Update file paths
         context_folder = os.path.join(output_folder, "context")
-        self.current_character_file = os.path.join(context_folder, f"{epub_name}_characters.json")
-        self.current_place_file = os.path.join(context_folder, f"{epub_name}_places.json")
-        self.current_terms_file = os.path.join(context_folder, f"{epub_name}_terms.json")
-        self.current_notes_file = os.path.join(context_folder, f"{epub_name}_notes.json")
-        self.current_toc_file = os.path.join(context_folder, f"{epub_name}_toc.json")
+        self.current_character_file = os.path.join(context_folder, "characters.json")
+        self.current_place_file = os.path.join(context_folder, "places.json")
+        self.current_terms_file = os.path.join(context_folder, "terms.json")
+        self.current_notes_file = os.path.join(context_folder, "notes.json")
+        self.current_toc_file = os.path.join(context_folder, "toc.json")
 
         # Load existing files
         self.update_all_displays()
@@ -1582,7 +1557,6 @@ class EpubTranslatorApp(QMainWindow):
                 worker_id=worker_id,
                 context_mode=self.context_mode_check.isChecked(),
                 notes_mode=self.notes_mode_check.isChecked(),
-                power_steering=self.power_steering_check.isChecked(),
                 epub_name=epub_name,
                 chapter_queue=chapter_queue,
                 all_chapters=self.chapters,
@@ -1598,7 +1572,6 @@ class EpubTranslatorApp(QMainWindow):
                 endpoint_config=endpoint_config,
                 retries_per_provider=self.retries_per_provider_spin.value(),
                 embedding_config=embedding_config,
-                base_prompt_position=self.base_prompt_combo.currentData(),
                 toc_map=toc_map,
                 previous_toc_count=self.previous_toc_spin.value(),
                 reasoning_config=reasoning_config,
@@ -1844,7 +1817,7 @@ class EpubTranslatorApp(QMainWindow):
             logger.info(f"Updated {len(translated_map)} chapters in EPUB")
 
             # Load inline TOC translations from disk
-            toc_path = os.path.join(output_folder, "context", f"{epub_name}_toc.json")
+            toc_path = os.path.join(output_folder, "context", "toc.json")
             inline_toc = {}
             if os.path.exists(toc_path):
                 try:
@@ -2084,6 +2057,13 @@ class EpubTranslatorApp(QMainWindow):
         self.update_notes_display()
         self.update_toc_display()
 
+    @staticmethod
+    def _format_aliases(aliases):
+        if not aliases:
+            return ""
+        parts = [f"{a.get('original', '')}→{a.get('translated', '')}" for a in aliases if a.get('original')]
+        return f"  aliases: {', '.join(parts)}" if parts else ""
+
     def update_character_display(self):
         """Update character display tab."""
         if os.path.exists(self.current_character_file):
@@ -2093,12 +2073,17 @@ class EpubTranslatorApp(QMainWindow):
                     data = json.load(f)
                 lines = []
                 for orig, char_data in data.items():
-                    if isinstance(char_data, dict):
-                        trans = char_data['translated']
-                        gender = char_data['gender']
-                        lines.append(f"{orig} : {trans} : {gender}")
-                    else:
-                        lines.append(f"{orig} : {char_data} : not_clear")
+                    if not isinstance(char_data, dict):
+                        continue
+                    trans = char_data.get('translated', '')
+                    gender = char_data.get('gender', 'not_clear')
+                    lines.append(f"{orig} : {trans} : {gender}")
+                    alias_line = self._format_aliases(char_data.get('aliases'))
+                    if alias_line:
+                        lines.append(alias_line)
+                    speech = char_data.get('speech_style', '')
+                    if speech:
+                        lines.append(f"  speech_style: {speech}")
                 self.character_tab.setPlainText("\n".join(lines))
             except Exception as e:
                 self.character_tab.setPlainText(f"Error loading character file: {str(e)}")
@@ -2113,8 +2098,14 @@ class EpubTranslatorApp(QMainWindow):
                 with open(self.current_place_file, 'r', encoding='utf-8') as f:
                     data = json.load(f)
                 lines = []
-                for orig, trans in data.items():
+                for orig, place_data in data.items():
+                    if not isinstance(place_data, dict):
+                        continue
+                    trans = place_data.get('translated', '')
                     lines.append(f"{orig} : {trans}")
+                    alias_line = self._format_aliases(place_data.get('aliases'))
+                    if alias_line:
+                        lines.append(alias_line)
                 self.place_tab.setPlainText("\n".join(lines))
             except Exception as e:
                 self.place_tab.setPlainText(f"Error loading place file: {str(e)}")
@@ -2130,12 +2121,14 @@ class EpubTranslatorApp(QMainWindow):
                     data = json.load(f)
                 lines = []
                 for orig, term_data in data.items():
-                    if isinstance(term_data, dict):
-                        trans = term_data['translated']
-                        category = term_data['category']
-                        lines.append(f"{orig} : {trans} : {category}")
-                    else:
-                        lines.append(f"{orig} : {term_data} : other")
+                    if not isinstance(term_data, dict):
+                        continue
+                    trans = term_data.get('translated', '')
+                    category = term_data.get('category', 'other')
+                    lines.append(f"{orig} : {trans} : {category}")
+                    alias_line = self._format_aliases(term_data.get('aliases'))
+                    if alias_line:
+                        lines.append(alias_line)
                 self.terms_tab.setPlainText("\n".join(lines))
             except Exception as e:
                 self.terms_tab.setPlainText(f"Error loading terms file: {str(e)}")
@@ -2150,8 +2143,14 @@ class EpubTranslatorApp(QMainWindow):
                 with open(self.current_notes_file, 'r', encoding='utf-8') as f:
                     data = json.load(f)
                 lines = []
-                for key, note in data.items():
-                    lines.append(f"{key} = {note}")
+                for key, note_data in data.items():
+                    if isinstance(note_data, dict):
+                        category = note_data.get('category', '')
+                        rule = note_data.get('rule', '')
+                        lines.append(f"[{category}] {key} = {rule}")
+                    else:
+                        # Tolerate any pre-redesign data that slipped through
+                        lines.append(f"{key} = {note_data}")
                 self.notes_tab.setPlainText("\n".join(lines))
             except Exception as e:
                 self.notes_tab.setPlainText(f"Error loading notes file: {str(e)}")

@@ -1,4 +1,9 @@
-"""Context filter for finding terms that actually appear in text chunks."""
+"""Context filter for finding entries that actually appear in text chunks.
+
+Matches each entry's primary OR any alias against the chunk. When any name (source
+or target language) hits, the entire entry is returned to the caller — so the LLM
+sees the full set of forms for the matched concept.
+"""
 
 import logging
 import math
@@ -9,13 +14,7 @@ logger = logging.getLogger(__name__)
 
 
 class ContextFilter:
-    """Filters context to only include terms that appear in the text chunk.
-
-    Uses multiple matching strategies to handle language variations:
-    - Direct substring match
-    - Normalized matching (hiragana/katakana conversion for Japanese)
-    - Partial matching for compound names
-    """
+    """Substring + Japanese-normalized + partial-CJK matching against entry names."""
 
     HIRAGANA_START = 0x3041
     HIRAGANA_END = 0x3096
@@ -59,11 +58,14 @@ class ContextFilter:
         allow_loose_partial: bool = False,
         prefix_only: bool = False
     ) -> Optional[Tuple[str, str]]:
+        if not term:
+            return None
+
         if term in chunk:
             return (term, "exact")
 
         term_normalized = self._normalize_japanese(term)
-        if term_normalized in chunk_normalized:
+        if term_normalized and term_normalized in chunk_normalized:
             return (term, "normalized")
 
         if self._has_cjk(term) and len(term) >= 2:
@@ -101,101 +103,146 @@ class ContextFilter:
 
         return None
 
+    def _entry_candidate_names(self, primary: str, entry: Dict) -> List[Tuple[str, str]]:
+        """Return [(name_to_search, label_for_logging), ...] covering primary + aliases.
+
+        Both source-language (`original`) and target-language (`translated`) variants are
+        included so the filter catches the entry whether the chunk uses the source or
+        already-translated form (e.g., when the previous part used English).
+        """
+        candidates: List[Tuple[str, str]] = []
+        if primary:
+            candidates.append((primary, primary))
+        translated = entry.get('translated', '')
+        if translated:
+            candidates.append((translated, primary))
+        for a in entry.get('aliases', []) or []:
+            ao = a.get('original', '')
+            at = a.get('translated', '')
+            if ao:
+                candidates.append((ao, ao))
+            if at:
+                candidates.append((at, ao or at))
+        return candidates
+
+    def _match_entry(
+        self,
+        primary: str,
+        entry: Dict,
+        chunk: str,
+        chunk_normalized: str,
+        allow_loose_partial: bool,
+        prefix_only: bool,
+    ) -> Optional[Tuple[str, str, str]]:
+        """Try every candidate name for the entry; return (matched_text, match_type, hit_name) or None."""
+        for name, label in self._entry_candidate_names(primary, entry):
+            match = self._find_match_in_chunk(
+                name, chunk, chunk_normalized,
+                allow_loose_partial=allow_loose_partial,
+                prefix_only=prefix_only,
+            )
+            if match:
+                matched_text, match_type = match
+                return matched_text, match_type, label
+        return None
+
+    # ------------------------------------------------------------------ characters
+
     def filter_characters(
         self,
         chunk: str,
-        characters: OrderedDict[str, Dict[str, str]]
-    ) -> Tuple[OrderedDict[str, Dict[str, str]], List[Tuple[str, str, str, str]]]:
+        characters: "OrderedDict[str, Dict]",
+    ) -> Tuple["OrderedDict[str, Dict]", List[Tuple[str, str, str, str]]]:
         if not characters:
             return OrderedDict(), []
 
         chunk_normalized = self._normalize_japanese(chunk)
         relevant = OrderedDict()
-        match_details = []
+        match_details: List[Tuple[str, str, str, str]] = []
 
-        for orig, char_data in characters.items():
-            match = self._find_match_in_chunk(orig, chunk, chunk_normalized, allow_loose_partial=True)
-
-            if match is None and isinstance(char_data, dict):
-                translated = char_data.get('translated', '')
-                if translated:
-                    match = self._find_match_in_chunk(translated, chunk, chunk_normalized, allow_loose_partial=True)
-
-            if match:
-                relevant[orig] = char_data
-                matched_text, match_type = match
-                translated = char_data.get('translated', '') if isinstance(char_data, dict) else str(char_data)
-                match_details.append((orig, translated, matched_text, match_type))
+        for primary, entry in characters.items():
+            hit = self._match_entry(
+                primary, entry, chunk, chunk_normalized,
+                allow_loose_partial=True, prefix_only=False,
+            )
+            if hit:
+                relevant[primary] = entry
+                matched_text, match_type, _hit_name = hit
+                translated = entry.get('translated', '') if isinstance(entry, dict) else str(entry)
+                match_details.append((primary, translated, matched_text, match_type))
 
         logger.debug(f"Character filter: {len(relevant)}/{len(characters)} matched")
         return relevant, match_details
 
+    # ------------------------------------------------------------------ places
+
     def filter_places(
         self,
         chunk: str,
-        places: OrderedDict[str, str]
-    ) -> Tuple[OrderedDict[str, str], List[Tuple[str, str, str, str]]]:
+        places: "OrderedDict[str, Dict]",
+    ) -> Tuple["OrderedDict[str, Dict]", List[Tuple[str, str, str, str]]]:
         if not places:
             return OrderedDict(), []
 
         chunk_normalized = self._normalize_japanese(chunk)
         relevant = OrderedDict()
-        match_details = []
+        match_details: List[Tuple[str, str, str, str]] = []
 
-        for orig, trans in places.items():
-            match = self._find_match_in_chunk(orig, chunk, chunk_normalized)
-
-            if match is None and trans:
-                match = self._find_match_in_chunk(trans, chunk, chunk_normalized)
-
-            if match:
-                relevant[orig] = trans
-                matched_text, match_type = match
-                match_details.append((orig, trans, matched_text, match_type))
+        for primary, entry in places.items():
+            hit = self._match_entry(
+                primary, entry, chunk, chunk_normalized,
+                allow_loose_partial=False, prefix_only=False,
+            )
+            if hit:
+                relevant[primary] = entry
+                matched_text, match_type, _ = hit
+                translated = entry.get('translated', '')
+                match_details.append((primary, translated, matched_text, match_type))
 
         logger.debug(f"Place filter: {len(relevant)}/{len(places)} matched")
         return relevant, match_details
 
+    # ------------------------------------------------------------------ terms
+
     def filter_terms(
         self,
         chunk: str,
-        terms: OrderedDict[str, Dict[str, str]]
-    ) -> Tuple[OrderedDict[str, Dict[str, str]], List[Tuple[str, str, str, str]]]:
+        terms: "OrderedDict[str, Dict]",
+    ) -> Tuple["OrderedDict[str, Dict]", List[Tuple[str, str, str, str]]]:
         if not terms:
             return OrderedDict(), []
 
         chunk_normalized = self._normalize_japanese(chunk)
         relevant = OrderedDict()
-        match_details = []
+        match_details: List[Tuple[str, str, str, str]] = []
 
-        for orig, term_data in terms.items():
-            match = self._find_match_in_chunk(orig, chunk, chunk_normalized, prefix_only=True)
-
-            if match is None and isinstance(term_data, dict):
-                translated = term_data.get('translated', '')
-                if translated:
-                    match = self._find_match_in_chunk(translated, chunk, chunk_normalized, prefix_only=True)
-
-            if match:
-                relevant[orig] = term_data
-                matched_text, match_type = match
-                translated = term_data.get('translated', '') if isinstance(term_data, dict) else str(term_data)
-                match_details.append((orig, translated, matched_text, match_type))
+        for primary, entry in terms.items():
+            hit = self._match_entry(
+                primary, entry, chunk, chunk_normalized,
+                allow_loose_partial=False, prefix_only=True,
+            )
+            if hit:
+                relevant[primary] = entry
+                matched_text, match_type, _ = hit
+                translated = entry.get('translated', '')
+                match_details.append((primary, translated, matched_text, match_type))
 
         logger.debug(f"Term filter: {len(relevant)}/{len(terms)} matched")
         return relevant, match_details
 
+    # ------------------------------------------------------------------ all
+
     def filter_all(
         self,
         chunk: str,
-        characters: OrderedDict[str, Dict[str, str]],
-        places: OrderedDict[str, str],
-        terms: OrderedDict[str, Dict[str, str]]
+        characters: "OrderedDict[str, Dict]",
+        places: "OrderedDict[str, Dict]",
+        terms: "OrderedDict[str, Dict]",
     ) -> Tuple[
-        OrderedDict[str, Dict[str, str]],
-        OrderedDict[str, str],
-        OrderedDict[str, Dict[str, str]],
-        Dict[str, List[Tuple[str, str, str, str]]]
+        "OrderedDict[str, Dict]",
+        "OrderedDict[str, Dict]",
+        "OrderedDict[str, Dict]",
+        Dict[str, List[Tuple[str, str, str, str]]],
     ]:
         rel_chars, char_details = self.filter_characters(chunk, characters)
         rel_places, place_details = self.filter_places(chunk, places)
@@ -204,7 +251,7 @@ class ContextFilter:
         details = {
             'characters': char_details,
             'places': place_details,
-            'terms': term_details
+            'terms': term_details,
         }
 
         logger.info(
