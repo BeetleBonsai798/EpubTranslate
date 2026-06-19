@@ -49,6 +49,11 @@ dependencies = [
     "python-dotenv>=1.0.1",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
 [project.urls]
 Homepage = "https://github.com/BeetleBonsai798/EpubTranslate"
 Repository = "https://github.com/BeetleBonsai798/EpubTranslate"
