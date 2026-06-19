@@ -25,6 +25,7 @@ class AppShell(QMainWindow):
         rail_layout.setSpacing(8)
 
         self.content = QStackedWidget()
+        self._detail = None
 
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
@@ -50,3 +51,17 @@ class AppShell(QMainWindow):
     def add_page(self, widget: QWidget, index: int) -> None:
         self.content.insertWidget(index, widget)
         self.content.setCurrentIndex(0)
+
+    def open_detail(self, widget: QWidget) -> None:
+        if self._detail is not None:
+            self.content.removeWidget(self._detail)
+            self._detail.deleteLater()
+        self._detail = widget
+        self.content.addWidget(widget)
+        self.content.setCurrentWidget(widget)
+
+    def show_library(self) -> None:
+        self.content.setCurrentIndex(0)
+        btn = self._group.button(0)
+        if btn is not None:
+            btn.setChecked(True)
