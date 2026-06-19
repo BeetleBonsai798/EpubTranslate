@@ -4,6 +4,9 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from ..config.config_manager import ConfigManager
+from ..epub.book_loader import BookSource, load_book_source
+from ..epub.epub_exporter import EpubExporter
+from ..epub.toc_titles import read_toc_titles
 from ..providers import PROVIDERS
 from .book_manager import BookManager
 from .models import Book
@@ -47,6 +50,7 @@ class AppController:
             self._config_manager = config_manager
             self.config = config
         self.book_manager = BookManager(library_root)
+        self._sources = {}
 
     def import_book(self, epub_path: str) -> Book:
         return self.book_manager.import_book(epub_path)
@@ -74,6 +78,41 @@ class AppController:
 
     def providers_list(self) -> List[str]:
         return resolve_providers_list(self.config)
+
+    def book_source(self, book_id: str) -> BookSource:
+        if book_id not in self._sources:
+            self._sources[book_id] = load_book_source(
+                str(self.book_manager.paths.original_epub(book_id))
+            )
+        return self._sources[book_id]
+
+    def translated_xhtml(self, book_id: str, number: int) -> Optional[str]:
+        path = self.book_manager.paths.xhtml_dir(book_id) / f"{number}.xhtml"
+        if path.exists():
+            return path.read_text(encoding="utf-8")
+        return None
+
+    def set_cover(self, book_id: str, src_image_path: str) -> str:
+        return self.book_manager.set_cover(book_id, src_image_path)
+
+    def save_config(self, new_config: Dict[str, Any]) -> None:
+        self.config = new_config
+        if self._config_manager is not None:
+            self._config_manager.save_config(new_config)
+
+    def export_book(self, book_id: str, output_path: str) -> None:
+        book = self.get_book(book_id)
+        paths = self.book_manager.paths
+        exporter = EpubExporter(str(paths.original_epub(book_id)))
+        exporter.apply_translated_xhtml(str(paths.xhtml_dir(book_id)))
+        exporter.apply_metadata(book.metadata)
+        cover = self.cover_path(book)
+        if cover:
+            exporter.apply_cover(cover)
+        toc_titles = read_toc_titles(str(paths.context_dir(book_id) / f"{book_id}_toc.json"))
+        if toc_titles:
+            exporter.apply_toc_titles(toc_titles)
+        exporter.write(output_path)
 
     def close(self) -> None:
         self.book_manager.close()

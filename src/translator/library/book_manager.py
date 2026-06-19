@@ -63,6 +63,14 @@ class BookManager:
     def update_metadata(self, book_id: str, metadata: BookMetadata) -> None:
         self._db.update_metadata(book_id, metadata)
 
+    def set_cover(self, book_id: str, src_image_path: str) -> str:
+        ext = os.path.splitext(src_image_path)[1].lower() or ".jpg"
+        filename = "cover" + ext
+        dest = self.paths.ensure_book_dir(book_id) / filename
+        shutil.copyfile(src_image_path, str(dest))
+        self._db.update_cover_filename(book_id, filename)
+        return filename
+
     def set_chapter_status(
         self, book_id: str, number: int, status: str, last_error: str = ""
     ) -> None:

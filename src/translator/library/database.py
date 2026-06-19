@@ -134,6 +134,12 @@ class LibraryDatabase:
                 (status, last_error, book_id, number),
             )
 
+    def update_cover_filename(self, book_id: str, filename: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE books SET cover_filename=? WHERE id=?", (filename, book_id)
+            )
+
     def delete_book(self, book_id: str) -> None:
         with self._conn:
             self._conn.execute("DELETE FROM books WHERE id=?", (book_id,))
