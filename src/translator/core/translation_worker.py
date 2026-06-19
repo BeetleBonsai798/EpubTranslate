@@ -47,10 +47,10 @@ class TranslationWorker(QObject):
 
     def __init__(self, output_folder, model, max_tokens_per_chunk,
                  send_previous, previous_chapters, send_previous_chunks, worker_id,
-                 context_mode, notes_mode, power_steering, epub_name, chapter_queue, all_chapters,
+                 context_mode, notes_mode, epub_name, chapter_queue, all_chapters,
                  temperature, max_tokens, frequency_penalty, top_p=1.0, top_k=0, timeout=60.0,
                  providers_list=None, api_key="", epub_book=None, endpoint_config=None,
-                 retries_per_provider=1, embedding_config=None, base_prompt_position='bottom',
+                 retries_per_provider=1, embedding_config=None,
                  toc_map=None, previous_toc_count=10,
                  reasoning_config=None, json_output_mode='off'):
         super().__init__()
@@ -68,7 +68,6 @@ class TranslationWorker(QObject):
         self._is_running = True
         self.context_mode = context_mode
         self.notes_mode = notes_mode
-        self.power_steering = power_steering
         self.epub_name = epub_name
         self.chapter_queue = chapter_queue
         self.all_chapters = all_chapters
@@ -81,7 +80,6 @@ class TranslationWorker(QObject):
         self.top_k = top_k
         self.timeout = timeout
         self.retries_per_provider = retries_per_provider
-        self.base_prompt_position = base_prompt_position
 
         # Reasoning + JSON-output configuration
         self.reasoning_config = reasoning_config or {
@@ -751,9 +749,15 @@ class TranslationWorker(QObject):
             self.update_progress.emit("❌ Error: No API key provided\n", self.worker_id, "red")
             return None
 
-        # Build the base messages with conditional JSON instruction placement
+        # TOC entries are translated inline on the first chunk of a chapter
+        toc_entries = None
+        if chunk_index == 1 and chapter_number and chapter_number in self.toc_map:
+            toc_entries = self.toc_map[chapter_number]
+        has_toc = bool(toc_entries)
+
+        # Single system message holds the entire instruction set
         base_messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": self.build_system_message(has_toc=has_toc)},
         ]
 
         # Collect compact context blocks (chars/places/terms/notes/TOC) so they
@@ -853,12 +857,7 @@ class TranslationWorker(QObject):
                     "content": _format_prev_translation(prev_trans)
                 })
 
-        # Determine TOC entries for this chunk (first chunk only)
-        toc_entries = None
-        if chunk_index == 1 and chapter_number and chapter_number in self.toc_map:
-            toc_entries = self.toc_map[chapter_number]
-
-        # Bundle TOC context into the chunk message (above source_text) instead of a separate user turn
+        # Bundle TOC context into the chunk message (above source_text)
         if toc_entries:
             prev_toc = self._get_previous_toc_entries(chapter_number)
             toc_block_parts = []
@@ -881,30 +880,9 @@ class TranslationWorker(QObject):
                 self.worker_id, "blue"
             )
 
-        # Build instruction
-        instruction, json_format_instruction, context_notes_system_instruction = self._build_instruction(toc_entries=toc_entries)
-
-        # If power_steering is disabled, add JSON format and context/notes instructions to system prompt
-        # If power_steering is enabled, they stay in the user instruction (default behavior)
-        if not self.power_steering:
-            system_additions = ""
-            if context_notes_system_instruction:
-                system_additions += "\n\n" + context_notes_system_instruction
-            system_additions += "\n\n" + json_format_instruction
-            base_messages[0]["content"] = base_messages[0]["content"] + system_additions
-
-        # When base prompt position is 'top', insert it before the raw text
-        if self.base_prompt_position == 'top':
-            base_messages.append({"role": "user", "content": BASE_INSTRUCTION})
-
-        # Final user message: bundled context blocks (if any) above <source_text>, all in one turn
+        # Final user message: context blocks (if any) above <source_text>, one turn
         chunk_message = "\n\n".join(bundled_context_parts + [f"<source_text>\n{chunk}\n</source_text>"])
-
-        # Add instruction (system role) and the bundled chunk message
-        base_messages.extend([
-            {"role": "system", "content": instruction},
-            {"role": "user", "content": chunk_message},
-        ])
+        base_messages.append({"role": "user", "content": chunk_message})
 
         # Attempt translation with provider fallback
         self._last_toc_response = None
@@ -927,21 +905,12 @@ class TranslationWorker(QObject):
 
         return result
 
-    def _build_instruction(self, toc_entries=None):
-        """Build comprehensive instruction for translation.
+    def _build_metadata_schema(self, has_toc=False):
+        """Build the metadata JSON schema (structured fields only, not translation).
 
-        When json_output_mode is 'json_schema', the API forces strict JSON output,
-        so we fall back to the legacy all-JSON format. Otherwise we use XML tags:
-        <english_translation> for the text and <metadata> for structured data.
-
-        Args:
-            toc_entries: Optional list of TOC entries for this chapter (first chunk only).
+        Conditionally includes named_persons/places/terms (context_mode),
+        notes (notes_mode), and toc_entries (has_toc).
         """
-        has_toc = toc_entries is not None and len(toc_entries) > 0
-        has_metadata = self.context_mode or self.notes_mode or has_toc
-        use_json_format = self.json_output_mode in ('json_schema', 'json_object')
-
-        # Build the metadata JSON schema (only the structured fields, not translation)
         metadata_schema = {}
 
         if self.context_mode:
@@ -985,114 +954,86 @@ class TranslationWorker(QObject):
                 }
             ]
 
-        # Build the comprehensive instruction
-        instruction_parts = []
-        context_notes_instruction_parts = []
-        instruction_number = 1
+        return metadata_schema
 
-        if self.context_mode:
-            character_instruction = CHARACTER_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(character_instruction)
-            context_notes_instruction_parts.append(character_instruction)
-            instruction_number += 1
+    def _build_format_instruction(self, has_toc=False):
+        """Build the response-format instruction for the active output mode.
 
-            places_instruction = PLACES_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(places_instruction)
-            context_notes_instruction_parts.append(places_instruction)
-            instruction_number += 1
-
-            terms_instruction = TERMS_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(terms_instruction)
-            context_notes_instruction_parts.append(terms_instruction)
-            instruction_number += 1
-
-        if self.notes_mode:
-            notes_detailed_instruction = NOTES_DETAILED_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(notes_detailed_instruction)
-            context_notes_instruction_parts.append(notes_detailed_instruction)
-            instruction_number += 1
-
-        translation_instr = TRANSLATION_INSTRUCTION.format(number=instruction_number)
-        instruction_parts.append(translation_instr)
-        context_notes_instruction_parts.append(translation_instr)
-        instruction_number += 1
-
-        if has_toc:
-            toc_instr = TOC_INSTRUCTION.format(number=instruction_number)
-            instruction_parts.append(toc_instr)
-            context_notes_instruction_parts.append(toc_instr)
-
-        notes_instruction = ""
-        if self.notes_mode:
-            notes_instruction = NOTES_MANAGEMENT_INSTRUCTION
-
-        notes_reminder = ""
-        if self.notes_mode:
-            notes_reminder = NOTES_REMINDER
+        Three variants: JSON (json_object/json_schema), XML-with-metadata, and
+        plain XML (no context/notes/toc).
+        """
+        metadata_schema = self._build_metadata_schema(has_toc)
+        has_metadata = self.context_mode or self.notes_mode or has_toc
+        use_json_format = self.json_output_mode in ('json_schema', 'json_object')
 
         if use_json_format:
-            # JSON schema mode: API forces JSON, so use legacy all-JSON format
-            full_json_schema = dict(metadata_schema)
-            full_json_schema["translation"] = "the_translated_text_here"
-            format_instruction = (
-                f"<json_schema>\n"
-                f"Respond with ONLY a VALID JSON object matching this schema (UTF-8 encoding):\n"
-                f"```json\n{json.dumps(full_json_schema, indent=2, ensure_ascii=False)}\n```\n"
-                f"</json_schema>\n"
-                f"{notes_reminder}"
-            )
-        elif has_metadata:
-            # XML format — translation as raw text, metadata as JSON
-            format_instruction = (
-                f"<response_format>\n"
-                f"Respond using XML tags. Put the translated text inside <english_translation>...</english_translation> as raw Markdown — no JSON escaping.\n"
-                f"Then put structured data inside <metadata>...</metadata> as a valid JSON object matching this schema:\n"
-                f"```json\n{json.dumps(metadata_schema, indent=2, ensure_ascii=False)}\n```\n"
-                f"The <metadata> block MUST come first (identify names, terms, and places before translating), then <english_translation>.\n"
-                f"</response_format>\n"
-                f"{notes_reminder}"
-            )
-        else:
-            format_instruction = (
+            full_schema = dict(metadata_schema)
+            full_schema["translation"] = "the_translated_text_here"
+            return (
                 "<response_format>\n"
-                "Respond with the translated text inside <english_translation>...</english_translation> tags as raw Markdown — no JSON escaping needed.\n"
-                "</response_format>\n"
+                "Respond with a valid JSON object matching this schema (UTF-8):\n"
+                f"```json\n{json.dumps(full_schema, indent=2, ensure_ascii=False)}\n```\n"
+                "</response_format>"
             )
 
-        # Build context and notes instructions for system prompt (when power steering disabled)
-        context_notes_system_instruction = ""
-        if context_notes_instruction_parts:
-            context_notes_system_instruction = (
-                f"<output_fields order=\"must follow\">\n"
-                f"{''.join(context_notes_instruction_parts)}"
-                f"</output_fields>\n"
+        if has_metadata:
+            return (
+                "<response_format>\n"
+                "Respond using XML tags in this order:\n"
+                "1. <metadata>...</metadata> containing a JSON object matching this schema:\n"
+                f"```json\n{json.dumps(metadata_schema, indent=2, ensure_ascii=False)}\n```\n"
+                "2. <english_translation>...</english_translation> containing the translated markdown as raw text.\n"
+                "</response_format>"
             )
-            if notes_instruction:
-                context_notes_system_instruction += notes_instruction
 
-        include_base_in_instruction = self.base_prompt_position == 'bottom'
-        base_instruction = BASE_INSTRUCTION if include_base_in_instruction else ""
+        return (
+            "<response_format>\n"
+            "Respond with the translated text inside "
+            "<english_translation>...</english_translation> as raw markdown.\n"
+            "</response_format>"
+        )
 
-        if self.power_steering:
-            full_instruction = (
-                base_instruction +
-                f"<output_fields order=\"must follow\">\n"
-                f"{''.join(instruction_parts)}"
-                f"</output_fields>\n"
-                f"{notes_instruction}\n"
-                f"{format_instruction}\n"
-                f"{ENDING_INSTRUCTION}"
-            )
-        else:
-            full_instruction = base_instruction + ENDING_INSTRUCTION
+    def build_system_message(self, has_toc=False):
+        """Assemble the single system message from its components.
 
-        return full_instruction, format_instruction, context_notes_system_instruction
+        Order: system prompt, base task, output fields, notes management
+        (if notes), format instruction, notes reminder (if notes), formatting
+        rules. Joined with blank lines.
+        """
+        parts = [SYSTEM_PROMPT, BASE_INSTRUCTION]
+
+        # Output fields, numbered in the order the model should produce them
+        field_parts = []
+        n = 1
+        if self.context_mode:
+            field_parts.append(CHARACTER_INSTRUCTION.format(number=n)); n += 1
+            field_parts.append(PLACES_INSTRUCTION.format(number=n)); n += 1
+            field_parts.append(TERMS_INSTRUCTION.format(number=n)); n += 1
+        if self.notes_mode:
+            field_parts.append(NOTES_DETAILED_INSTRUCTION.format(number=n)); n += 1
+        field_parts.append(TRANSLATION_INSTRUCTION.format(number=n)); n += 1
+        if has_toc:
+            field_parts.append(TOC_INSTRUCTION.format(number=n)); n += 1
+
+        parts.append("<output_fields>\n" + "\n".join(field_parts) + "\n</output_fields>")
+
+        if self.notes_mode:
+            parts.append(NOTES_MANAGEMENT_INSTRUCTION)
+
+        parts.append(self._build_format_instruction(has_toc))
+
+        if self.notes_mode:
+            parts.append(NOTES_REMINDER)
+
+        parts.append(ENDING_INSTRUCTION)
+
+        return "\n\n".join(parts)
 
     def _build_json_schema(self, has_toc=False):
         """Build a JSON schema for OpenRouter structured outputs (strict mode).
 
-        Mirrors the field set in _build_instruction so the model returns the same
-        shape we already parse downstream. Strict mode requires every property to
+        Mirrors the field set in _build_metadata_schema so the model returns the
+        same shape we already parse downstream. Strict mode requires every property to
         appear in `required` and `additionalProperties: false` everywhere.
         """
         properties = {}

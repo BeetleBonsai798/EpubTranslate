@@ -38,7 +38,6 @@ class ConfigManager:
             "retries_per_provider": 2,
             "context_mode": True,
             "notes_mode": False,
-            "power_steering": False,
             "send_previous": False,
             "previous_chapters": 1,
             "send_previous_chunks": False,
@@ -65,7 +64,6 @@ class ConfigManager:
             "context_filter_characters": False,
             "context_filter_places": True,
             "context_filter_terms": True,
-            "base_prompt_position": "bottom",
         }
 
         for provider in PROVIDERS.values():

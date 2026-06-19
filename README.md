@@ -193,7 +193,6 @@ CUSTOM_ENDPOINT_KEY=your_custom_endpoint_key_here
   ],
   "context_mode": true,
   "notes_mode": false,
-  "power_steering": false,
   "send_previous": false,
   "previous_chapters": 1,
   "send_previous_chunks": false,
@@ -213,7 +212,6 @@ CUSTOM_ENDPOINT_KEY=your_custom_endpoint_key_here
 - **temperature**: Controls randomness in translation (0.0-2.0, higher = more creative)
 - **max_tokens**: Maximum tokens in the response
 - **context_mode**: Enable to maintain character/place/term consistency
-- **power_steering**: Places JSON format instructions in user prompt vs system prompt
 - **send_previous**: Include previous chapters as context
 - **send_previous_chunks**: Include previous chunks from current chapter as context
 - **concurrent_workers**: Number of chapters to process simultaneously
