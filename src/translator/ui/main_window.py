@@ -523,18 +523,17 @@ class EpubTranslatorApp(QMainWindow):
 
         settings_layout.addLayout(params_row5)
 
-        # Parameters row 6 - JSON output mode
+        # Parameters row 6 - Output format mode
         params_row6 = QHBoxLayout()
-        params_row6.addWidget(QLabel("JSON output:"))
+        params_row6.addWidget(QLabel("Output format:"))
         self.json_output_combo = QComboBox()
-        self.json_output_combo.addItem("Off", "off")
+        self.json_output_combo.addItem("Off (XML tags)", "off")
         self.json_output_combo.addItem("JSON Object", "json_object")
         self.json_output_combo.addItem("JSON Schema (strict, OpenRouter only)", "json_schema")
         self.json_output_combo.setToolTip(
-            "Off: free-text, parsed via regex (legacy default)\n"
-            "JSON Object: response_format=json_object (OpenRouter + DeepSeek)\n"
-            "JSON Schema: strict structured outputs (OpenRouter only — falls back to "
-            "JSON Object on DeepSeek/Custom)"
+            "Off: XML-tagged output — translation as raw text, metadata as JSON (default)\n"
+            "JSON Object: response_format=json_object — everything in one JSON blob\n"
+            "JSON Schema: strict structured outputs (OpenRouter only) — forces all-JSON format"
         )
         params_row6.addWidget(self.json_output_combo)
         params_row6.addStretch()
@@ -1781,7 +1780,8 @@ class EpubTranslatorApp(QMainWindow):
     def _apply_inline_toc_translations(self, book, toc_translations):
         """Apply inline TOC translations to the book's TOC structure.
 
-        Returns the number of entries translated.
+        Returns (count, missing_hrefs): the number of entries translated and the
+        hrefs of TOC entries that got no translation.
         """
         # Build translations_map keyed by href for lookup
         # We need to match TOC entries by their original title + href
@@ -1791,6 +1791,7 @@ class EpubTranslatorApp(QMainWindow):
                 translations_by_title[entry.get('original', '')] = entry.get('translated', '')
 
         count = 0
+        missing_hrefs = []
 
         def translate_item(item):
             nonlocal count
@@ -1799,6 +1800,7 @@ class EpubTranslatorApp(QMainWindow):
                 if translated:
                     count += 1
                     return epub.Link(item.href, translated, item.uid)
+                missing_hrefs.append(item.href)
                 return item
             elif isinstance(item, tuple):
                 section, children = item
@@ -1810,7 +1812,7 @@ class EpubTranslatorApp(QMainWindow):
 
         new_toc = [translate_item(item) for item in book.toc]
         book.toc = tuple(new_toc)
-        return count
+        return count, missing_hrefs
 
     def build_final_epub(self):
         """Build final EPUB with TOC translation - called manually from Build EPUB button."""
@@ -1853,8 +1855,21 @@ class EpubTranslatorApp(QMainWindow):
             if inline_toc:
                 # Use inline TOC translations - no extra API calls needed
                 logger.info(f"Applying {sum(len(v) for v in inline_toc.values())} inline TOC translations...")
-                count = self._apply_inline_toc_translations(rebuilder.original_book, inline_toc)
+                count, missing_hrefs = self._apply_inline_toc_translations(rebuilder.original_book, inline_toc)
                 logger.info(f"Applied {count} TOC translations")
+
+                if missing_hrefs:
+                    # Repair gaps: batch-translate only the entries that got no
+                    # inline translation, then write the EPUB when the worker finishes
+                    logger.warning(
+                        f"{len(missing_hrefs)} TOC entries have no inline translation, "
+                        f"repairing via batch TOC translation: {missing_hrefs}"
+                    )
+                    self._build_epub_with_batch_toc(
+                        rebuilder, output_folder, epub_name, translated_map,
+                        only_hrefs=missing_hrefs
+                    )
+                    return
 
                 # Write final EPUB directly
                 output_epub = os.path.join(output_folder, f"{epub_name}_translated.epub")
@@ -1879,8 +1894,12 @@ class EpubTranslatorApp(QMainWindow):
                 f"Failed to rebuild EPUB:\n{str(e)}\n\nTranslated XHTML files are available in the output folder."
             )
 
-    def _build_epub_with_batch_toc(self, rebuilder, output_folder, epub_name, translated_map):
-        """Fall back to the old batch TOC translation approach."""
+    def _build_epub_with_batch_toc(self, rebuilder, output_folder, epub_name, translated_map, only_hrefs=None):
+        """Translate the TOC via the batch worker, then write the EPUB.
+
+        When only_hrefs is given, only those TOC entries are sent for translation
+        (used to repair gaps left by inline TOC translation).
+        """
         from ..core.toc_translation_worker import TocTranslationWorker
         from ..core.context_manager import ContextManager
 
@@ -1958,6 +1977,7 @@ class EpubTranslatorApp(QMainWindow):
             embedding_config=embedding_config,
             reasoning_config=reasoning_config,
             json_output_mode=json_output_mode,
+            only_hrefs=only_hrefs,
         )
 
         # Create thread

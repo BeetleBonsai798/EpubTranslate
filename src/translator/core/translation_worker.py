@@ -24,7 +24,8 @@ from .prompts import (
     BASE_INSTRUCTION,
     ENDING_INSTRUCTION,
     TRANSLATION_INSTRUCTION,
-    TOC_INSTRUCTION
+    TOC_INSTRUCTION,
+    FORMAT_REMINDER
 )
 from ..utils.token_counter import num_tokens_from_string, split_chapter
 
@@ -579,21 +580,170 @@ class TranslationWorker(QObject):
                 self.worker_id, "red"
             )
 
-    def extract_json_from_response(self, response_text):
-        """Extract JSON data from API response."""
-        try:
-            json_blocks = re.findall(r'```(?:json)?\s*(\{.*?\})\s*```', response_text, re.DOTALL)
-            if json_blocks:
-                return json.loads(json_blocks[-1])
+    def extract_response_data(self, response_text):
+        """Extract translation and metadata from the XML-tagged response.
 
-            json_match = re.search(r'(\{.*\})', response_text, re.DOTALL)
-            if json_match:
-                return json.loads(json_match.group(1))
+        Expected format:
+            <english_translation>
+            ...translated markdown...
+            </english_translation>
+            <metadata>
+            {"named_persons": [...], ...}
+            </metadata>
 
+        Falls back to legacy JSON-only parsing for backwards compatibility
+        with cached/resumed responses.
+        """
+        result = {}
+
+        # Extract <english_translation> block
+        trans_match = re.search(
+            r'<english_translation>(.*?)</english_translation>', response_text, re.DOTALL
+        )
+        if trans_match:
+            result['translation'] = trans_match.group(1).strip()
+
+        # Extract <metadata> block
+        meta_match = re.search(
+            r'<metadata>(.*?)</metadata>', response_text, re.DOTALL
+        )
+        if meta_match:
+            meta_text = meta_match.group(1).strip()
+            try:
+                # Try stripping markdown code fences if present
+                meta_text = re.sub(r'^```(?:json)?\s*', '', meta_text, flags=re.MULTILINE)
+                meta_text = re.sub(r'^```\s*$', '', meta_text, flags=re.MULTILINE)
+                meta_text = meta_text.strip()
+                metadata = json.loads(meta_text)
+                result.update(metadata)
+            except json.JSONDecodeError as e:
+                self.update_progress.emit(
+                    f"\nMetadata JSON Parse Error: {str(e)}\n", self.worker_id, "red"
+                )
+
+        # Fallback: legacy full-JSON response (no XML tags)
+        if 'translation' not in result:
+            try:
+                json_blocks = re.findall(
+                    r'```(?:json)?\s*(\{.*?\})\s*```', response_text, re.DOTALL
+                )
+                if json_blocks:
+                    legacy = json.loads(json_blocks[-1])
+                    if 'translation' in legacy:
+                        return legacy
+
+                json_match = re.search(r'(\{.*\})', response_text, re.DOTALL)
+                if json_match:
+                    legacy = json.loads(json_match.group(1))
+                    if 'translation' in legacy:
+                        return legacy
+            except json.JSONDecodeError as e:
+                self.update_progress.emit(
+                    f"\nJSON Parse Error: {str(e)}\n", self.worker_id, "red"
+                )
             return None
-        except json.JSONDecodeError as e:
-            self.update_progress.emit(f"\nJSON Parse Error: {str(e)}\n", self.worker_id, "red")
-            return None
+
+        return result if 'translation' in result else None
+
+    # Pandoc attribute blocks like {#id .class} — IDs are link anchors and must
+    # survive translation byte-for-byte. Requires # or . right after { to avoid
+    # matching literal braces in prose.
+    _ATTR_BLOCK_RE = re.compile(r'\{[#.][^{}\n]*\}')
+
+    # Pandoc fenced-div lines: ::: {.class} openers and bare ::: closers.
+    # An unbalanced pair makes pandoc close the div implicitly at EOF
+    # ("Div at line N unclosed..."), wrapping the rest of the chapter.
+    _DIV_FENCE_RE = re.compile(r'^:{3,}.*$', re.MULTILINE)
+
+    # Lines that consist solely of an attribute block, e.g. "{}" or "{#id .cls}".
+    # These appear when the LLM splits a fence opener like ":::: {}" across two
+    # lines — the brace part becomes a literal text paragraph in the output.
+    _BRACE_ONLY_LINE_RE = re.compile(r'^[ \t]*\{[^{}\n]*\}[ \t]*$', re.MULTILINE)
+
+    def _remove_orphan_brace_lines(self, source_chunk, translated_text):
+        """Remove brace-only lines that don't exist in the source chunk.
+
+        Returns (text, removed_count). Brace-only lines present in the source
+        (in equal number) are kept; any surplus is a fence-opener fragment the
+        LLM split off and would render as literal {…} text.
+        """
+        from collections import Counter
+        source_counts = Counter(
+            line.strip() for line in self._BRACE_ONLY_LINE_RE.findall(source_chunk)
+        )
+        removed = 0
+
+        def replace_line(match):
+            nonlocal removed
+            line = match.group(0).strip()
+            if source_counts[line] > 0:
+                source_counts[line] -= 1
+                return match.group(0)
+            removed += 1
+            return ''
+
+        repaired = self._BRACE_ONLY_LINE_RE.sub(replace_line, translated_text)
+        return repaired, removed
+
+    def _repair_literal_newline_escapes(self, source_chunk, translated_text):
+        """Convert literal \\n sequences into real hard line breaks.
+
+        The LLM sometimes slips into JSON-string escaping and writes the
+        two-character sequence backslash+n instead of a pandoc hard break
+        (backslash + newline). Pandoc renders \\n as an escaped letter "n",
+        mashing lines together. Only applied when the source chunk itself
+        contains no literal \\n, so legitimate content is never touched.
+
+        Returns (text, replaced_count).
+        """
+        if '\\n' in source_chunk or '\\n' not in translated_text:
+            return translated_text, 0
+        count = translated_text.count('\\n')
+        return translated_text.replace('\\n', '\\\n'), count
+
+    def _repair_div_fences(self, source_chunk, translated_text):
+        """Restore fenced-div lines (::: {.class} / :::) the LLM altered.
+
+        Returns (text, status) where status is 'ok', 'repaired', or 'invalid'.
+        'invalid' means the fence count differs from the source (the model
+        dropped or invented a fence line) — there is no safe place to reinsert
+        a dropped fence, so the caller should retry.
+        """
+        source_fences = self._DIV_FENCE_RE.findall(source_chunk)
+        translated_fences = self._DIV_FENCE_RE.findall(translated_text)
+
+        if translated_fences == source_fences:
+            return translated_text, 'ok'
+
+        if len(translated_fences) != len(source_fences):
+            return translated_text, 'invalid'
+
+        # Same count, different content: splice the originals back in order
+        fences_iter = iter(source_fences)
+        repaired = self._DIV_FENCE_RE.sub(lambda m: next(fences_iter), translated_text)
+        return repaired, 'repaired'
+
+    def _repair_attribute_blocks(self, source_chunk, translated_text):
+        """Restore pandoc attribute blocks the LLM translated or mangled.
+
+        Returns (text, status) where status is 'ok', 'repaired', or 'invalid'.
+        'invalid' means the block count differs from the source (a block was
+        dropped or invented) so positional repair is unsafe — the caller should
+        treat the response as failed and retry.
+        """
+        source_blocks = self._ATTR_BLOCK_RE.findall(source_chunk)
+        translated_blocks = self._ATTR_BLOCK_RE.findall(translated_text)
+
+        if translated_blocks == source_blocks:
+            return translated_text, 'ok'
+
+        if len(translated_blocks) != len(source_blocks):
+            return translated_text, 'invalid'
+
+        # Same count, different content: splice the originals back in order
+        blocks_iter = iter(source_blocks)
+        repaired = self._ATTR_BLOCK_RE.sub(lambda m: next(blocks_iter), translated_text)
+        return repaired, 'repaired'
 
     def translate_chunk(self, chunk, current_chapter_chunks, current_chapter_translations,
                         chapter_number=None, chunk_index=1):
@@ -667,6 +817,14 @@ class TranslationWorker(QObject):
             if notes_prompt:
                 bundled_context_parts.append(notes_prompt.rstrip())
 
+        # Format previous assistant turns to match the active output mode
+        use_json_prev = self.json_output_mode in ('json_schema', 'json_object')
+
+        def _format_prev_translation(text):
+            if use_json_prev:
+                return json.dumps({"translation": text}, ensure_ascii=False)
+            return f"<english_translation>\n{text}\n</english_translation>"
+
         # Add previous chapters context
         if self.send_previous and self.previous_chapter_pairs:
             self.update_progress.emit(f"📖 Including {len(self.previous_chapter_pairs)} previous chapters as context\n",
@@ -678,9 +836,7 @@ class TranslationWorker(QObject):
                 })
                 base_messages.append({
                     "role": "assistant",
-                    "content": json.dumps({
-                        "translation": prev_chapter['translated']
-                    }, ensure_ascii=False)
+                    "content": _format_prev_translation(prev_chapter['translated'])
                 })
 
         # Add current chapter's previous chunks for immediate context
@@ -695,9 +851,7 @@ class TranslationWorker(QObject):
                 })
                 base_messages.append({
                     "role": "assistant",
-                    "content": json.dumps({
-                        "translation": prev_trans
-                    }, ensure_ascii=False)
+                    "content": _format_prev_translation(prev_trans)
                 })
 
         # Determine TOC entries for this chunk (first chunk only)
@@ -729,7 +883,7 @@ class TranslationWorker(QObject):
             )
 
         # Build instruction
-        instruction, json_format_instruction, context_notes_system_instruction = self._build_instruction(toc_entries=toc_entries)
+        instruction, json_format_instruction, context_notes_system_instruction, format_reminder = self._build_instruction(toc_entries=toc_entries)
 
         # If power_steering is disabled, add JSON format and context/notes instructions to system prompt
         # If power_steering is enabled, they stay in the user instruction (default behavior)
@@ -753,10 +907,16 @@ class TranslationWorker(QObject):
             {"role": "user", "content": chunk_message},
         ])
 
+        # In XML mode, append a final format reminder AFTER the source text.
+        # Recency keeps the model from dropping the closing </english_translation>
+        # tag once it has finished a long translation. The JSON output modes have
+        # API-enforced structure, so the reminder is irrelevant there.
+        if self.json_output_mode == 'off':
+            base_messages.append({"role": "user", "content": format_reminder})
+
         # Attempt translation with provider fallback
         self._last_toc_response = None
-        has_toc = bool(toc_entries)
-        result = self._attempt_translation(base_messages, has_toc=has_toc)
+        result = self._attempt_translation(base_messages, toc_entries=toc_entries, source_chunk=chunk)
 
         # Process inline TOC entries from response
         if result and toc_entries and self._last_toc_response and chapter_number:
@@ -778,15 +938,22 @@ class TranslationWorker(QObject):
     def _build_instruction(self, toc_entries=None):
         """Build comprehensive instruction for translation.
 
+        When json_output_mode is 'json_schema', the API forces strict JSON output,
+        so we fall back to the legacy all-JSON format. Otherwise we use XML tags:
+        <english_translation> for the text and <metadata> for structured data.
+
         Args:
             toc_entries: Optional list of TOC entries for this chapter (first chunk only).
         """
-        # Create the JSON schema based on enabled modes
-        json_schema = {}
+        has_toc = toc_entries is not None and len(toc_entries) > 0
+        has_metadata = self.context_mode or self.notes_mode or has_toc
+        use_json_format = self.json_output_mode in ('json_schema', 'json_object')
 
-        # Only include context fields if context_mode is enabled
+        # Build the metadata JSON schema (only the structured fields, not translation)
+        metadata_schema = {}
+
         if self.context_mode:
-            json_schema["named_persons"] = [
+            metadata_schema["named_persons"] = [
                 {
                     "original": "original_name",
                     "first_name": "translated_first_name",
@@ -795,13 +962,13 @@ class TranslationWorker(QObject):
                     "gender": "male/female/not_clear"
                 }
             ]
-            json_schema["places"] = [
+            metadata_schema["places"] = [
                 {
                     "original": "original_place",
                     "translated": "translated_place"
                 }
             ]
-            json_schema["terms"] = [
+            metadata_schema["terms"] = [
                 {
                     "original": "original_term",
                     "translated": "translated_term",
@@ -809,9 +976,8 @@ class TranslationWorker(QObject):
                 }
             ]
 
-        # Only include notes if notes_mode is enabled
         if self.notes_mode:
-            json_schema["notes"] = [
+            metadata_schema["notes"] = [
                 {
                     "action": "add/update/delete",
                     "key": "short_identifier",
@@ -819,13 +985,8 @@ class TranslationWorker(QObject):
                 }
             ]
 
-        # Always include translation
-        json_schema["translation"] = "the_translated_text_here"
-
-        # Include toc_entries in schema if TOC entries are provided for this chunk
-        has_toc = toc_entries is not None and len(toc_entries) > 0
         if has_toc:
-            json_schema["toc_entries"] = [
+            metadata_schema["toc_entries"] = [
                 {
                     "original": "original_toc_title",
                     "translated": "translated_toc_title"
@@ -834,10 +995,9 @@ class TranslationWorker(QObject):
 
         # Build the comprehensive instruction
         instruction_parts = []
-        context_notes_instruction_parts = []  # For power steering
+        context_notes_instruction_parts = []
         instruction_number = 1
 
-        # Context mode instructions - only add if enabled
         if self.context_mode:
             character_instruction = CHARACTER_INSTRUCTION.format(number=instruction_number)
             instruction_parts.append(character_instruction)
@@ -854,7 +1014,6 @@ class TranslationWorker(QObject):
             context_notes_instruction_parts.append(terms_instruction)
             instruction_number += 1
 
-        # Refined notes mode instructions - only add if enabled
         if self.notes_mode:
             notes_detailed_instruction = NOTES_DETAILED_INSTRUCTION.format(number=instruction_number)
             instruction_parts.append(notes_detailed_instruction)
@@ -866,7 +1025,6 @@ class TranslationWorker(QObject):
         context_notes_instruction_parts.append(translation_instr)
         instruction_number += 1
 
-        # TOC instruction - only when TOC entries are provided
         if has_toc:
             toc_instr = TOC_INSTRUCTION.format(number=instruction_number)
             instruction_parts.append(toc_instr)
@@ -876,18 +1034,38 @@ class TranslationWorker(QObject):
         if self.notes_mode:
             notes_instruction = NOTES_MANAGEMENT_INSTRUCTION
 
-        # JSON format instruction - this will be conditionally placed
         notes_reminder = ""
         if self.notes_mode:
             notes_reminder = NOTES_REMINDER
 
-        json_format_instruction = (
-            f"<json_schema>\n"
-            f"Respond with ONLY a VALID JSON object matching this schema (UTF-8 encoding):\n"
-            f"```json\n{json.dumps(json_schema, indent=2, ensure_ascii=False)}\n```\n"
-            f"</json_schema>\n"
-            f"{notes_reminder}"
-        )
+        if use_json_format:
+            # JSON schema mode: API forces JSON, so use legacy all-JSON format
+            full_json_schema = dict(metadata_schema)
+            full_json_schema["translation"] = "the_translated_text_here"
+            format_instruction = (
+                f"<json_schema>\n"
+                f"Respond with ONLY a VALID JSON object matching this schema (UTF-8 encoding):\n"
+                f"```json\n{json.dumps(full_json_schema, indent=2, ensure_ascii=False)}\n```\n"
+                f"</json_schema>\n"
+                f"{notes_reminder}"
+            )
+        elif has_metadata:
+            # XML format — translation as raw text, metadata as JSON
+            format_instruction = (
+                f"<response_format>\n"
+                f"Respond using XML tags. Put the translated text inside <english_translation>...</english_translation> as raw Markdown — no JSON escaping.\n"
+                f"Then put structured data inside <metadata>...</metadata> as a valid JSON object matching this schema:\n"
+                f"```json\n{json.dumps(metadata_schema, indent=2, ensure_ascii=False)}\n```\n"
+                f"The <metadata> block MUST come first (identify names, terms, and places before translating), then <english_translation>.\n"
+                f"</response_format>\n"
+                f"{notes_reminder}"
+            )
+        else:
+            format_instruction = (
+                "<response_format>\n"
+                "Respond with the translated text inside <english_translation>...</english_translation> tags as raw Markdown — no JSON escaping needed.\n"
+                "</response_format>\n"
+            )
 
         # Build context and notes instructions for system prompt (when power steering disabled)
         context_notes_system_instruction = ""
@@ -900,12 +1078,6 @@ class TranslationWorker(QObject):
             if notes_instruction:
                 context_notes_system_instruction += notes_instruction
 
-        # Build the full instruction
-        # If power_steering is enabled, include JSON format and context/notes instructions in user instruction (default behavior)
-        # If power_steering is disabled, exclude them from user instruction (they go in system prompt)
-        # Only include BASE_INSTRUCTION in the final instruction when position is 'bottom'
-        # When 'top', it's sent as a separate message before the raw text in translate_chunk()
-        # When 'off', it's excluded entirely
         include_base_in_instruction = self.base_prompt_position == 'bottom'
         base_instruction = BASE_INSTRUCTION if include_base_in_instruction else ""
 
@@ -916,13 +1088,19 @@ class TranslationWorker(QObject):
                 f"{''.join(instruction_parts)}"
                 f"</output_fields>\n"
                 f"{notes_instruction}\n"
-                f"{json_format_instruction}\n"
+                f"{format_instruction}\n"
                 f"{ENDING_INSTRUCTION}"
             )
         else:
             full_instruction = base_instruction + ENDING_INSTRUCTION
 
-        return full_instruction, json_format_instruction, context_notes_system_instruction
+        # Trailing reminder echoes the SAME format_instruction (which already
+        # reflects the enabled options: context/notes/TOC and JSON-vs-XML), so
+        # the reminder shows the actual expected format. .replace (not .format)
+        # because format_instruction contains literal { } from the JSON schema.
+        format_reminder = FORMAT_REMINDER.replace("{format}", format_instruction.strip())
+
+        return full_instruction, format_instruction, context_notes_system_instruction, format_reminder
 
     def _build_json_schema(self, has_toc=False):
         """Build a JSON schema for OpenRouter structured outputs (strict mode).
@@ -1031,8 +1209,17 @@ class TranslationWorker(QObject):
             },
         }
 
-    def _attempt_translation(self, base_messages, has_toc=False):
-        """Attempt translation with provider fallback and per-provider retries."""
+    def _attempt_translation(self, base_messages, toc_entries=None, source_chunk=None):
+        """Attempt translation with provider fallback and per-provider retries.
+
+        When toc_entries is provided, a response that omits or truncates the
+        expected TOC translations is treated as invalid and retried.
+
+        When source_chunk is provided, pandoc attribute blocks ({#id .class})
+        in the translation are checked against the source: translated/mangled
+        blocks are repaired in place, dropped blocks invalidate the response.
+        """
+        has_toc = bool(toc_entries)
         endpoint_type = self.endpoint_config.get('endpoint_type', 'openrouter')
         provider_obj = PROVIDERS.get(endpoint_type, PROVIDERS['openrouter'])
         provider_list = provider_obj.get_provider_list(self.providers)
@@ -1172,7 +1359,90 @@ class TranslationWorker(QObject):
                         )
 
                     # Try to parse the complete response
-                    json_data = self.extract_json_from_response(current_response)
+                    json_data = self.extract_response_data(current_response)
+
+                    # Reject responses that omit or truncate the expected TOC
+                    # translations so the retry/provider-failover loop handles them
+                    if json_data and 'translation' in json_data and toc_entries:
+                        response_toc = json_data.get('toc_entries')
+                        returned_count = len(response_toc) if isinstance(response_toc, list) else 0
+                        if returned_count < len(toc_entries):
+                            self.update_progress.emit(
+                                f"\n⚠️ Response returned {returned_count}/{len(toc_entries)} expected TOC translations, treating as invalid...\n",
+                                self.worker_id, "orange"
+                            )
+                            json_data = None
+
+                    # Validate/repair fenced-div lines (::: {.class} / :::) —
+                    # an unbalanced fence makes pandoc wrap the rest of the
+                    # chapter in the div ("Div ... unclosed, closing implicitly")
+                    if json_data and 'translation' in json_data and source_chunk:
+                        repaired_text, fence_status = self._repair_div_fences(
+                            source_chunk, json_data['translation']
+                        )
+                        if fence_status == 'repaired':
+                            json_data['translation'] = repaired_text
+                            self.update_progress.emit(
+                                "\n🔧 Repaired altered ::: div fence lines "
+                                "(restored originals from source)\n",
+                                self.worker_id, "orange"
+                            )
+                        elif fence_status == 'invalid':
+                            self.update_progress.emit(
+                                "\n⚠️ Response dropped or invented ::: div fence lines "
+                                "(fence count mismatch with source), treating as invalid...\n",
+                                self.worker_id, "orange"
+                            )
+                            json_data = None
+
+                    # Remove brace-only lines the LLM split off a fence opener
+                    # (e.g. ":::: {}" emitted as "::::" + "{}" on its own line)
+                    if json_data and 'translation' in json_data and source_chunk:
+                        repaired_text, orphan_count = self._remove_orphan_brace_lines(
+                            source_chunk, json_data['translation']
+                        )
+                        if orphan_count:
+                            json_data['translation'] = repaired_text
+                            self.update_progress.emit(
+                                f"\n🔧 Removed {orphan_count} orphan {{...}} attribute line(s) "
+                                "split off a div fence opener\n",
+                                self.worker_id, "orange"
+                            )
+
+                    # Validate/repair pandoc attribute blocks ({#id .class}) —
+                    # IDs are link anchors and must match the source verbatim
+                    if json_data and 'translation' in json_data and source_chunk:
+                        repaired_text, attr_status = self._repair_attribute_blocks(
+                            source_chunk, json_data['translation']
+                        )
+                        if attr_status == 'repaired':
+                            json_data['translation'] = repaired_text
+                            self.update_progress.emit(
+                                "\n🔧 Repaired translated/mangled {#id .class} attribute blocks "
+                                "(restored original anchors from source)\n",
+                                self.worker_id, "orange"
+                            )
+                        elif attr_status == 'invalid':
+                            self.update_progress.emit(
+                                "\n⚠️ Response dropped or invented {#id .class} attribute blocks "
+                                "(anchor count mismatch with source), treating as invalid...\n",
+                                self.worker_id, "orange"
+                            )
+                            json_data = None
+
+                    # Convert literal \n escapes (JSON-string habit) into real
+                    # hard line breaks so they don't render as stray "n" text
+                    if json_data and 'translation' in json_data and source_chunk:
+                        repaired_text, escape_count = self._repair_literal_newline_escapes(
+                            source_chunk, json_data['translation']
+                        )
+                        if escape_count:
+                            json_data['translation'] = repaired_text
+                            self.update_progress.emit(
+                                f"\n🔧 Converted {escape_count} literal \\n escape(s) "
+                                "into hard line breaks\n",
+                                self.worker_id, "orange"
+                            )
 
                     if json_data and 'translation' in json_data:
                         if current_provider:
@@ -1219,6 +1489,17 @@ class TranslationWorker(QObject):
 
                         # Store any TOC entries from the response for caller to pick up
                         self._last_toc_response = json_data.get('toc_entries', None)
+
+                        if toc_entries and isinstance(self._last_toc_response, list):
+                            expected_titles = {e.get('original', '') for e in toc_entries}
+                            returned_titles = {e.get('original', '') for e in self._last_toc_response}
+                            unmatched = expected_titles - returned_titles
+                            if unmatched:
+                                self.update_progress.emit(
+                                    f"\n⚠️ Model did not echo original TOC titles exactly for: {', '.join(sorted(unmatched))} "
+                                    "(these will be repaired at EPUB build)\n",
+                                    self.worker_id, "orange"
+                                )
 
                         return json_data['translation']
 

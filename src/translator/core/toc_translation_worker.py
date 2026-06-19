@@ -23,13 +23,15 @@ class TocTranslationWorker(QObject):
     def __init__(self, original_book, translated_xhtml_map, context_manager, endpoint_config,
                  batch_size=30, providers_list=None, temperature=0.3, max_tokens=2000,
                  frequency_penalty=0.0, top_p=1.0, top_k=0, timeout=60.0, retries_per_provider=1,
-                 embedding_config=None, reasoning_config=None, json_output_mode='off'):
+                 embedding_config=None, reasoning_config=None, json_output_mode='off',
+                 only_hrefs=None):
         super().__init__()
         self.original_book = original_book
         self.translated_xhtml_map = translated_xhtml_map
         self.context_manager = context_manager
         self.endpoint_config = endpoint_config
         self.batch_size = batch_size
+        self.only_hrefs = set(only_hrefs) if only_hrefs else None
         self._is_running = True
 
         # Translation settings
@@ -396,11 +398,39 @@ class TocTranslationWorker(QObject):
                         combined_raw = cleaned_response
                     self.raw_json_updated.emit(combined_raw)
 
-                    parsed = json.loads(cleaned_response)
+                    # Extract JSON from <metadata> tags or fall back to raw JSON
+                    json_text = cleaned_response
+                    meta_match = re.search(
+                        r'<metadata>(.*?)</metadata>', cleaned_response, re.DOTALL
+                    )
+                    if meta_match:
+                        json_text = meta_match.group(1).strip()
+                        json_text = re.sub(r'^```(?:json)?\s*', '', json_text, flags=re.MULTILINE)
+                        json_text = re.sub(r'^```\s*$', '', json_text, flags=re.MULTILINE)
+                        json_text = json_text.strip()
+
+                    parsed = json.loads(json_text)
 
                     if 'translations' not in parsed:
                         self.update_progress.emit("⚠️ Warning: Response missing 'translations' field", "orange")
                         raise ValueError("Response missing 'translations' field")
+
+                    # Every requested index must come back with a non-empty translation
+                    expected_indices = set(range(batch_start, batch_end))
+                    returned_indices = {
+                        t.get('index') for t in parsed['translations']
+                        if isinstance(t.get('translated'), str) and t['translated'].strip()
+                    }
+                    missing_indices = expected_indices - returned_indices
+                    if missing_indices:
+                        self.update_progress.emit(
+                            f"⚠️ Response missing translations for {len(missing_indices)} of "
+                            f"{len(expected_indices)} entries (indices: {sorted(missing_indices)})",
+                            "orange"
+                        )
+                        raise ValueError(
+                            f"Response missing {len(missing_indices)} of {len(expected_indices)} translations"
+                        )
 
                     self.update_progress.emit(
                         f"✅ Successfully parsed {len(parsed['translations'])} translations", "green"
@@ -451,6 +481,32 @@ class TocTranslationWorker(QObject):
             )
         return item
 
+    def _apply_translations(self, translations, items, total_items, translations_map):
+        """Store batch results in the translations map and emit progress."""
+        for trans_item in translations:
+            idx = trans_item.get('index')
+            translated = trans_item.get('translated', '')
+
+            if idx is not None and 0 <= idx < len(items) and translated.strip():
+                original_item = items[idx]
+                translations_map[original_item.href] = {
+                    'original': original_item.title,
+                    'translated': translated
+                }
+
+                # Emit progress
+                self.toc_item_translated.emit(
+                    len(translations_map),
+                    total_items,
+                    original_item.title,
+                    translated
+                )
+
+                self.update_progress.emit(
+                    f"✓ [{len(translations_map)}/{total_items}] {original_item.title} → {translated}",
+                    "green"
+                )
+
     def run(self):
         """Main worker loop."""
         try:
@@ -460,6 +516,13 @@ class TocTranslationWorker(QObject):
             all_toc_items = []
             for item in self.original_book.toc:
                 self.collect_toc_items(item, all_toc_items)
+
+            if self.only_hrefs is not None:
+                all_toc_items = [it for it in all_toc_items if it.href in self.only_hrefs]
+                self.update_progress.emit(
+                    f"🎯 Limiting to {len(all_toc_items)} TOC entries missing translations\n",
+                    "blue"
+                )
 
             total_items = len(all_toc_items)
             self.update_progress.emit(f"📚 Found {total_items} TOC entries to translate\n", "blue")
@@ -489,42 +552,50 @@ class TocTranslationWorker(QObject):
                 translations = self.translate_batch(all_toc_items, batch_start, batch_end)
 
                 if translations:
-                    for trans_item in translations:
-                        idx = trans_item.get('index')
-                        translated = trans_item.get('translated', '')
-
-                        if idx is not None and 0 <= idx < total_items:
-                            original_item = all_toc_items[idx]
-                            translations_map[original_item.href] = {
-                                'original': original_item.title,
-                                'translated': translated
-                            }
-
-                            # Emit progress
-                            self.toc_item_translated.emit(
-                                idx + 1,
-                                total_items,
-                                original_item.title,
-                                translated
-                            )
-
-                            self.update_progress.emit(
-                                f"✓ [{idx+1}/{total_items}] {original_item.title} → {translated}",
-                                "green"
-                            )
+                    self._apply_translations(translations, all_toc_items, total_items, translations_map)
                 else:
                     self.update_progress.emit(
-                        f"⚠️ Batch translation failed, using original titles",
+                        f"⚠️ Batch translation failed, entries will be retried at the end",
                         "orange"
                     )
+
+            # Final retry pass for anything still untranslated
+            missing_items = [it for it in all_toc_items if it.href not in translations_map]
+            if missing_items and self._is_running:
+                self.update_progress.emit(
+                    f"\n🔁 Retrying {len(missing_items)} untranslated TOC entries...\n",
+                    "yellow"
+                )
+                for retry_start in range(0, len(missing_items), self.batch_size):
+                    if not self._is_running:
+                        break
+                    retry_end = min(retry_start + self.batch_size, len(missing_items))
+                    retry_translations = self.translate_batch(missing_items, retry_start, retry_end)
+                    if retry_translations:
+                        self._apply_translations(retry_translations, missing_items, total_items, translations_map)
+                missing_items = [it for it in all_toc_items if it.href not in translations_map]
 
             # Apply translations to TOC
             self.update_progress.emit("\n🔧 Applying translations to TOC structure...\n", "blue")
             new_toc = [self.translate_toc_item(item, translations_map) for item in self.original_book.toc]
             self.original_book.toc = tuple(new_toc)
 
-            self.update_progress.emit("\n✅ TOC Translation Complete!\n", "green")
-            self.finished.emit(True, f"Translated {total_items} TOC entries")
+            if missing_items:
+                missing_titles = ', '.join(it.title for it in missing_items)
+                self.update_progress.emit(
+                    f"\n⚠️ {len(missing_items)} TOC entries could not be translated and keep their "
+                    f"original titles: {missing_titles}\n",
+                    "orange"
+                )
+                self.update_progress.emit("\n✅ TOC Translation Complete (with gaps)!\n", "green")
+                self.finished.emit(
+                    True,
+                    f"Translated {total_items - len(missing_items)}/{total_items} TOC entries "
+                    f"({len(missing_items)} kept original titles)"
+                )
+            else:
+                self.update_progress.emit("\n✅ TOC Translation Complete!\n", "green")
+                self.finished.emit(True, f"Translated {total_items} TOC entries")
 
         except Exception as e:
             self.update_progress.emit(f"\n❌ Error in TOC translation: {str(e)}\n", "red")

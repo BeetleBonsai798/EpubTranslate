@@ -103,6 +103,10 @@ class OpenRouterProvider(BaseProvider):
             if reasoning_config.get('exclude'):
                 r['exclude'] = True
             extra_body['reasoning'] = r
+        else:
+            # OpenRouter has no separate "disable" flag and many models default
+            # reasoning on, so explicitly request effort "none" to turn it off.
+            extra_body['reasoning'] = {'effort': 'none'}
 
         if json_output_mode == 'json_schema' and json_schema:
             request_params['response_format'] = {
