@@ -21,7 +21,5 @@
 
   "translation_instruction": "<field index=\"{number}\" name=\"translation\">\nThe complete translated text in English, in Markdown format. Output inside <english_translation>...</english_translation> tags as raw text — no JSON string escaping.\n</field>\n",
 
-  "toc_instruction": "<field index=\"{number}\" name=\"toc_entries\">\nTranslate the table of contents entries for this chapter to english. Each entry has an \"original\" title — provide a concise \"translated\" title consistent with your translation of the chapter content.\n\nUse any previously translated TOC entries (provided as context) for naming consistency.\n</field>\n",
-
-  "format_reminder": "<system_instruction note=\"format reminder, not part of the source text\">\nBefore responding, recall the required output format and follow it exactly:\n\n{format}\n\n- Translate the ENTIRE source text completely; do not stop early.\n- Emit every required XML tag, including the closing </english_translation> tag at the very end. Never leave the response truncated.\n- Copy every ::: / :::: fence line EXACTLY as in the source — do not add or remove any. The source may be a fragment split mid-chapter, so if it ends with an unclosed :::, leave it unclosed.\n</system_instruction>\n"
+  "toc_instruction": "<field index=\"{number}\" name=\"toc_entries\">\nTranslate the table of contents entries for this chapter to english. Each entry has an \"original\" title — provide a concise \"translated\" title consistent with your translation of the chapter content.\n\nUse any previously translated TOC entries (provided as context) for naming consistency.\n</field>\n"
 }

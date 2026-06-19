@@ -24,8 +24,7 @@ from .prompts import (
     BASE_INSTRUCTION,
     ENDING_INSTRUCTION,
     TRANSLATION_INSTRUCTION,
-    TOC_INSTRUCTION,
-    FORMAT_REMINDER
+    TOC_INSTRUCTION
 )
 from ..utils.token_counter import num_tokens_from_string, split_chapter
 
@@ -883,7 +882,7 @@ class TranslationWorker(QObject):
             )
 
         # Build instruction
-        instruction, json_format_instruction, context_notes_system_instruction, format_reminder = self._build_instruction(toc_entries=toc_entries)
+        instruction, json_format_instruction, context_notes_system_instruction = self._build_instruction(toc_entries=toc_entries)
 
         # If power_steering is disabled, add JSON format and context/notes instructions to system prompt
         # If power_steering is enabled, they stay in the user instruction (default behavior)
@@ -906,13 +905,6 @@ class TranslationWorker(QObject):
             {"role": "system", "content": instruction},
             {"role": "user", "content": chunk_message},
         ])
-
-        # In XML mode, append a final format reminder AFTER the source text.
-        # Recency keeps the model from dropping the closing </english_translation>
-        # tag once it has finished a long translation. The JSON output modes have
-        # API-enforced structure, so the reminder is irrelevant there.
-        if self.json_output_mode == 'off':
-            base_messages.append({"role": "user", "content": format_reminder})
 
         # Attempt translation with provider fallback
         self._last_toc_response = None
@@ -1094,13 +1086,7 @@ class TranslationWorker(QObject):
         else:
             full_instruction = base_instruction + ENDING_INSTRUCTION
 
-        # Trailing reminder echoes the SAME format_instruction (which already
-        # reflects the enabled options: context/notes/TOC and JSON-vs-XML), so
-        # the reminder shows the actual expected format. .replace (not .format)
-        # because format_instruction contains literal { } from the JSON schema.
-        format_reminder = FORMAT_REMINDER.replace("{format}", format_instruction.strip())
-
-        return full_instruction, format_instruction, context_notes_system_instruction, format_reminder
+        return full_instruction, format_instruction, context_notes_system_instruction
 
     def _build_json_schema(self, has_toc=False):
         """Build a JSON schema for OpenRouter structured outputs (strict mode).
