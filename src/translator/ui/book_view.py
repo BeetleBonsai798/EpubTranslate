@@ -6,11 +6,15 @@ from PySide6.QtWidgets import (
 )
 
 from .chapters_view import ChaptersView
+from .glossary_view import GlossaryView
+from .metadata_editor import MetadataEditor
+from .reader_view import ReaderView
 
 
 class BookView(QWidget):
     back = Signal()
     translate_requested = Signal(str, list)
+    export_requested = Signal(str)
 
     def __init__(self, book, controller):
         super().__init__()
@@ -30,6 +34,9 @@ class BookView(QWidget):
         title.setObjectName("H1")
         header.addWidget(title)
         header.addStretch(1)
+        export_btn = QPushButton("Export EPUB")
+        export_btn.clicked.connect(lambda: self.export_requested.emit(self.book.id))
+        header.addWidget(export_btn)
         root.addLayout(header)
 
         self.tabs = QTabWidget()
@@ -38,11 +45,9 @@ class BookView(QWidget):
             lambda nums: self.translate_requested.emit(self.book.id, nums)
         )
         self.tabs.addTab(self.chapters_view, "Chapters")
-        for name in ("Reader", "Metadata", "Glossary"):
-            placeholder = QLabel(f"{name} — coming soon")
-            placeholder.setObjectName("Muted")
-            idx = self.tabs.addTab(placeholder, name)
-            self.tabs.setTabEnabled(idx, False)
+        self.tabs.addTab(ReaderView(book, controller), "Reader")
+        self.tabs.addTab(MetadataEditor(book, controller), "Metadata")
+        self.tabs.addTab(GlossaryView(book, controller), "Glossary")
         root.addWidget(self.tabs, 1)
 
     def on_chapter_status(self, book_id, number, status, error):

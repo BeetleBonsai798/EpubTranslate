@@ -1,52 +1,87 @@
-"""Main entry point for the EPUB Translator application."""
+"""Main entry point for the EPUB Library application."""
 
-import sys
 import logging
+import sys
 from pathlib import Path
-from PySide6.QtWidgets import QApplication
 
-from src.translator.ui import EpubTranslatorApp
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+from src.translator.library.app_controller import AppController
+from src.translator.library.translation_controller import TranslationController
+from src.translator.ui.activity_view import ActivityView
+from src.translator.ui.app_shell import AppShell
+from src.translator.ui.book_view import BookView
+from src.translator.ui.library_view import LibraryView
+from src.translator.ui.settings_view import SettingsView
+from src.translator.ui.theme import apply_theme
 from src.translator.utils.logging_config import setup_logging
 
 
 def main():
-    """Run the EPUB Translator application.
-
-    Initializes logging and launches the PySide6 GUI.
-    """
-    # Setup logging
     log_dir = Path.home() / ".epub-translator" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "translator.log"
-
-    setup_logging(
-        log_file=str(log_file),
-        level=logging.INFO,
-        console=True
-    )
-
+    setup_logging(log_file=str(log_dir / "translator.log"), level=logging.INFO, console=True)
     logger = logging.getLogger(__name__)
-    logger.info("=" * 60)
-    logger.info("EPUB Translator Application Starting")
-    logger.info("=" * 60)
 
     try:
         app = QApplication(sys.argv)
-        app.setApplicationName("EPUB Translator")
-        app.setOrganizationName("EPUB-Translator")
+        app.setApplicationName("EPUB Library")
+        apply_theme(app, "light")
 
-        window = EpubTranslatorApp()
-        window.show()
+        controller = AppController()
+        translator = TranslationController(controller)
+        shell = AppShell()
 
-        logger.info("Application window displayed successfully")
+        library = LibraryView(controller)
+        activity = ActivityView()
+        activity.set_title_lookup(
+            lambda book_id: (
+                controller.get_book(book_id).metadata.title
+                if controller.get_book(book_id) else book_id
+            )
+        )
+        state = {"book_view": None}
 
-        exit_code = app.exec()
+        def open_book(book_id):
+            book = controller.get_book(book_id)
+            if book is None:
+                return
+            view = BookView(book, controller)
+            view.back.connect(lambda: (shell.show_library(), library.refresh()))
+            view.translate_requested.connect(translator.start_translation)
 
-        logger.info(f"Application exiting with code: {exit_code}")
-        sys.exit(exit_code)
+            def do_export(bid):
+                path, _ = QFileDialog.getSaveFileName(shell, "Export EPUB", "", "EPUB (*.epub)")
+                if not path:
+                    return
+                try:
+                    controller.export_book(bid, path)
+                except Exception as e:
+                    logger.error("Export failed: %s", e, exc_info=True)
+                    QMessageBox.critical(shell, "Export failed", str(e))
+                    return
+                QMessageBox.information(shell, "Exported", f"Saved to {path}")
+            view.export_requested.connect(do_export)
+            state["book_view"] = view
+            shell.open_detail(view)
 
+        def on_status(book_id, number, status, error):
+            activity.on_chapter_status(book_id, number, status, error)
+            bv = state["book_view"]
+            if bv is not None:
+                bv.on_chapter_status(book_id, number, status, error)
+
+        library.open_book.connect(open_book)
+        translator.chapter_status_changed.connect(on_status)
+
+        shell.add_page(library, 0)
+        shell.add_page(activity, 1)
+        shell.add_page(SettingsView(controller), 2)
+        shell.resize(1200, 800)
+        shell.show()
+        sys.exit(app.exec())
     except Exception as e:
-        logger.critical(f"Fatal error in main: {e}", exc_info=True)
+        logger.critical("Fatal error in main: %s", e, exc_info=True)
         sys.exit(1)
 
 
