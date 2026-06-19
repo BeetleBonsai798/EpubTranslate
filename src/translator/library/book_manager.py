@@ -1,0 +1,82 @@
+"""The library: imports, lists, and deletes books; owns the catalog + folders."""
+
+import logging
+import os
+import shutil
+import uuid
+from datetime import datetime
+from typing import Callable, List, Optional
+
+from ..epub.epub_importer import import_epub
+from .database import LibraryDatabase
+from .models import Book, BookMetadata
+from .paths import LibraryPaths, default_library_root
+
+logger = logging.getLogger(__name__)
+
+
+class BookManager:
+    """Owns the managed library folder and SQLite catalog."""
+
+    def __init__(
+        self,
+        library_root: Optional[str] = None,
+        id_factory: Optional[Callable[[], str]] = None,
+    ):
+        self.paths = LibraryPaths(library_root or default_library_root())
+        self.paths.root.mkdir(parents=True, exist_ok=True)
+        self._id_factory = id_factory or (lambda: uuid.uuid4().hex)
+        self._db = LibraryDatabase(str(self.paths.db_path))
+
+    def import_book(self, epub_path: str) -> Book:
+        imported = import_epub(epub_path)
+        book_id = self._id_factory()
+        book_dir = self.paths.ensure_book_dir(book_id)
+
+        # Copy the source EPUB into the managed folder (originals untouched).
+        shutil.copyfile(epub_path, str(self.paths.original_epub(book_id)))
+
+        cover_filename = ""
+        if imported.cover is not None:
+            src_name, data = imported.cover
+            cover_filename = "cover" + os.path.splitext(src_name)[1].lower()
+            with open(book_dir / cover_filename, "wb") as f:
+                f.write(data)
+
+        book = Book(
+            id=book_id,
+            metadata=imported.metadata,
+            source_language=imported.metadata.language,
+            import_timestamp=datetime.now().isoformat(timespec="seconds"),
+            cover_filename=cover_filename,
+            chapters=imported.chapters,
+        )
+        self._db.insert_book(book)
+        return book
+
+    def list_books(self) -> List[Book]:
+        return self._db.list_books()
+
+    def get_book(self, book_id: str) -> Optional[Book]:
+        return self._db.get_book(book_id)
+
+    def update_metadata(self, book_id: str, metadata: BookMetadata) -> None:
+        self._db.update_metadata(book_id, metadata)
+
+    def set_chapter_status(
+        self, book_id: str, number: int, status: str, last_error: str = ""
+    ) -> None:
+        self._db.set_chapter_status(book_id, number, status, last_error)
+
+    def delete_book(self, book_id: str) -> None:
+        self._db.delete_book(book_id)
+        book_dir = self.paths.book_dir(book_id)
+        if book_dir.exists():
+            try:
+                shutil.rmtree(str(book_dir))
+            except OSError as e:
+                logger.error("Failed to remove book dir %s: %s", book_dir, e, exc_info=True)
+                raise
+
+    def close(self) -> None:
+        self._db.close()
