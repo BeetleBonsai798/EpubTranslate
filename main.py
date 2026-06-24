@@ -11,6 +11,7 @@ from src.translator.library.translation_controller import TranslationController
 from src.translator.ui.activity_view import ActivityView
 from src.translator.ui.app_shell import AppShell
 from src.translator.ui.book_view import BookView
+from src.translator.ui.debug_view import DebugView
 from src.translator.ui.library_view import LibraryView
 from src.translator.ui.settings_view import SettingsView
 from src.translator.ui.theme import apply_theme
@@ -32,7 +33,7 @@ def main():
         translator = TranslationController(controller)
         shell = AppShell()
 
-        library = LibraryView(controller)
+        library = LibraryView(controller, translator=translator)
         activity = ActivityView()
         activity.set_title_lookup(
             lambda book_id: (
@@ -40,6 +41,9 @@ def main():
                 if controller.get_book(book_id) else book_id
             )
         )
+        activity.stop_all.connect(translator.stop_all)
+        debug = DebugView()
+        translator.worker_log.connect(debug.on_worker_log)
         state = {"book_view": None}
 
         def open_book(book_id):
@@ -49,6 +53,7 @@ def main():
             view = BookView(book, controller)
             view.back.connect(lambda: (shell.show_library(), library.refresh()))
             view.translate_requested.connect(translator.start_translation)
+            view.stop_requested.connect(translator.stop_book)
 
             def do_export(bid):
                 path, _ = QFileDialog.getSaveFileName(shell, "Export EPUB", "", "EPUB (*.epub)")
@@ -76,7 +81,8 @@ def main():
 
         shell.add_page(library, 0)
         shell.add_page(activity, 1)
-        shell.add_page(SettingsView(controller), 2)
+        shell.add_page(debug, 2)
+        shell.add_page(SettingsView(controller), 3)
         shell.resize(1200, 800)
         shell.show()
         sys.exit(app.exec())

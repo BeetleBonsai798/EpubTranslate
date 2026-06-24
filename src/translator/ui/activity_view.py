@@ -1,15 +1,18 @@
 """Global activity: live status of queued/running chapters across all books."""
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .chapters_view import STATUS_COLORS
 
 
 class ActivityView(QWidget):
+    stop_all = Signal()
+
     def __init__(self):
         super().__init__()
         self._rows = {}
@@ -19,9 +22,16 @@ class ActivityView(QWidget):
         root.setContentsMargins(24, 24, 24, 24)
         root.setSpacing(16)
 
+        header = QHBoxLayout()
         title = QLabel("Activity")
         title.setObjectName("H1")
-        root.addWidget(title)
+        header.addWidget(title)
+        header.addStretch(1)
+        stop_btn = QPushButton("Stop all")
+        stop_btn.setObjectName("Ghost")
+        stop_btn.clicked.connect(self.stop_all.emit)
+        header.addWidget(stop_btn)
+        root.addLayout(header)
 
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Book", "Chapter", "Status"])
@@ -35,7 +45,8 @@ class ActivityView(QWidget):
 
     def on_chapter_status(self, book_id, number, status, error) -> None:
         key = (book_id, number)
-        if status == "done":
+        if status in ("done", "new"):
+            # done = finished; new = reset by a stop — neither is "active".
             self._remove(key)
             return
         title = self._title_lookup(book_id) if self._title_lookup else book_id

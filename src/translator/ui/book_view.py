@@ -15,6 +15,7 @@ class BookView(QWidget):
     back = Signal()
     translate_requested = Signal(str, list)
     export_requested = Signal(str)
+    stop_requested = Signal(str)
 
     def __init__(self, book, controller):
         super().__init__()
@@ -34,6 +35,10 @@ class BookView(QWidget):
         title.setObjectName("H1")
         header.addWidget(title)
         header.addStretch(1)
+        stop_btn = QPushButton("Stop")
+        stop_btn.setObjectName("Ghost")
+        stop_btn.clicked.connect(lambda: self.stop_requested.emit(self.book.id))
+        header.addWidget(stop_btn)
         export_btn = QPushButton("Export EPUB")
         export_btn.clicked.connect(lambda: self.export_requested.emit(self.book.id))
         header.addWidget(export_btn)
@@ -44,11 +49,17 @@ class BookView(QWidget):
         self.chapters_view.translate_requested.connect(
             lambda nums: self.translate_requested.emit(self.book.id, nums)
         )
+        self.reader_view = ReaderView(book, controller)
+        self.chapters_view.read_requested.connect(self._open_reader)
         self.tabs.addTab(self.chapters_view, "Chapters")
-        self.tabs.addTab(ReaderView(book, controller), "Reader")
+        self.tabs.addTab(self.reader_view, "Reader")
         self.tabs.addTab(MetadataEditor(book, controller), "Metadata")
         self.tabs.addTab(GlossaryView(book, controller), "Glossary")
         root.addWidget(self.tabs, 1)
+
+    def _open_reader(self, number):
+        self.reader_view.show_chapter(number)
+        self.tabs.setCurrentWidget(self.reader_view)
 
     def on_chapter_status(self, book_id, number, status, error):
         if book_id == self.book.id:

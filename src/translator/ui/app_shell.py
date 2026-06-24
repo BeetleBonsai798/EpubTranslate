@@ -30,7 +30,7 @@ class AppShell(QMainWindow):
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         for i, (glyph, tip) in enumerate(
-            [("📚", "Library"), ("⚡", "Activity"), ("⚙", "Settings")]
+            [("📚", "Library"), ("⚡", "Activity"), ("🐞", "Debug"), ("⚙", "Settings")]
         ):
             btn = QToolButton()
             btn.setObjectName("NavButton")

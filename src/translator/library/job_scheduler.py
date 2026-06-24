@@ -46,6 +46,26 @@ class JobScheduler:
         with self._lock:
             return len(self._queue)
 
+    def cancel_book(self, book_id) -> list:
+        """Drop pending (not-yet-started) jobs for a book; return their chapter numbers."""
+        with self._lock:
+            cancelled = []
+            remaining = deque()
+            for job in self._queue:
+                if job.book_id == book_id:
+                    cancelled.append(job.chapter_number)
+                else:
+                    remaining.append(job)
+            self._queue = remaining
+            return cancelled
+
+    def cancel_all(self) -> list:
+        """Drop all pending jobs; return the removed Job list."""
+        with self._lock:
+            jobs = list(self._queue)
+            self._queue.clear()
+            return jobs
+
     def _book_limit(self, book_id) -> int:
         return 1 if self._single_worker.get(book_id, False) else self._max
 
