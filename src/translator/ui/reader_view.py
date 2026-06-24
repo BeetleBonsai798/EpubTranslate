@@ -49,6 +49,15 @@ class ReaderView(QWidget):
         if book.chapters:
             self._reload()
 
+    def show_chapter(self, number):
+        idx = self.chapter_combo.findData(number)
+        if idx < 0:
+            return
+        if self.chapter_combo.currentIndex() == idx:
+            self._reload()  # already selected; force a refresh
+        else:
+            self.chapter_combo.setCurrentIndex(idx)  # triggers _reload via signal
+
     def _current_number(self):
         return self.chapter_combo.currentData()
 

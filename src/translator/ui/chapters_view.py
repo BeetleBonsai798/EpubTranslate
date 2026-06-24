@@ -24,6 +24,7 @@ STATUS_COLORS = {
 
 class ChaptersView(QWidget):
     translate_requested = Signal(list)
+    read_requested = Signal(int)
 
     def __init__(self, book):
         super().__init__()
@@ -51,9 +52,15 @@ class ChaptersView(QWidget):
         self.table.setColumnWidth(0, 56)
         self.table.setColumnWidth(2, 120)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.table.itemDoubleClicked.connect(self._on_double_click)
         root.addWidget(self.table, 1)
 
         self.refresh(book)
+
+    def _on_double_click(self, item) -> None:
+        num_item = self.table.item(item.row(), 0)
+        if num_item is not None:
+            self.read_requested.emit(num_item.data(Qt.UserRole))
 
     def _build_menu(self) -> QMenu:
         menu = QMenu(self)
