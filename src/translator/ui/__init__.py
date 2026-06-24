@@ -1,5 +1,1 @@
-"""UI components for the translator application."""
-
-from .chapter_overview_widget import ChapterOverviewWidget
-
-__all__ = ['ChapterOverviewWidget']
+"""UI components for the library application."""

@@ -42,6 +42,7 @@ class ConfigManager:
             "previous_chapters": 1,
             "send_previous_chunks": False,
             "concurrent_workers": 1,
+            "max_concurrent_chapters": 4,
             "chapter_selection_mode": "range",
             "start_chapter": "1",
             "end_chapter": "1",
