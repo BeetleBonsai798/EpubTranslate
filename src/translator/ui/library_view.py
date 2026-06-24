@@ -2,10 +2,10 @@
 
 import logging
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
     QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -15,9 +15,10 @@ logger = logging.getLogger(__name__)
 class LibraryView(QWidget):
     open_book = Signal(str)
 
-    def __init__(self, controller):
+    def __init__(self, controller, translator=None):
         super().__init__()
         self.controller = controller
+        self.translator = translator  # TranslationController; deletes stop-then-remove
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 24, 24, 24)
@@ -43,8 +44,49 @@ class LibraryView(QWidget):
         self.grid.setSpacing(16)
         self.grid.setWordWrap(True)
         self.grid.itemDoubleClicked.connect(self._on_open)
+        self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.grid.customContextMenuRequested.connect(self._show_menu)
         root.addWidget(self.grid, 1)
 
+        self.refresh()
+
+    def _show_menu(self, pos) -> None:
+        item = self.grid.itemAt(pos)
+        if item is None:
+            return
+        book_id = item.data(Qt.UserRole)
+        menu = QMenu(self)
+        open_act = menu.addAction("Open")
+        folder_act = menu.addAction("Open folder")
+        menu.addSeparator()
+        delete_act = menu.addAction("Delete")
+        chosen = menu.exec(self.grid.viewport().mapToGlobal(pos))
+        if chosen == open_act:
+            self.open_book.emit(book_id)
+        elif chosen == folder_act:
+            folder = self.controller.book_manager.paths.book_dir(book_id)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        elif chosen == delete_act:
+            self._delete(book_id, item.text())
+
+    def _delete(self, book_id, title) -> None:
+        confirm = QMessageBox.question(
+            self, "Delete book",
+            f"Delete “{title}” and all its translations? This cannot be undone.",
+        )
+        if confirm != QMessageBox.Yes:
+            return
+        try:
+            # Prefer the translation controller so any in-flight/queued translation
+            # is stopped before the book's folder is removed.
+            if self.translator is not None:
+                self.translator.delete_book(book_id)
+            else:
+                self.controller.delete_book(book_id)
+        except Exception as e:
+            logger.error("Delete failed for %s: %s", book_id, e, exc_info=True)
+            QMessageBox.critical(self, "Delete failed", str(e))
+            return
         self.refresh()
 
     def _placeholder_icon(self) -> QIcon:

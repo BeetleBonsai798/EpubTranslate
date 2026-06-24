@@ -62,6 +62,7 @@ class AppController:
         return self.book_manager.get_book(book_id)
 
     def delete_book(self, book_id: str) -> None:
+        self._sources.pop(book_id, None)
         self.book_manager.delete_book(book_id)
 
     def cover_path(self, book: Book) -> Optional[str]:
