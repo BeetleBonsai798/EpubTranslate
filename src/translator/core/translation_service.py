@@ -64,4 +64,10 @@ class TranslationService:
             "retries_per_provider": r.get("retries_per_provider", 1),
             "toc_map": self._source.toc_map,
             "json_output_mode": r.get("json_output_mode", "off"),
+            "embedding_config": {
+                "enabled": r.get("context_filter_enabled", False),
+                "filter_characters": r.get("context_filter_characters", False),
+                "filter_places": r.get("context_filter_places", True),
+                "filter_terms": r.get("context_filter_terms", True),
+            },
         }

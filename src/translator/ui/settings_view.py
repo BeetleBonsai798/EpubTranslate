@@ -69,6 +69,19 @@ class SettingsView(QWidget):
         self.notes_mode.setChecked(bool(cfg.get("notes_mode", False)))
         form.addRow("Notes mode", self.notes_mode)
 
+        self.context_filter = QCheckBox()
+        self.context_filter.setChecked(bool(cfg.get("context_filter_enabled", False)))
+        form.addRow("Context filter (relevance)", self.context_filter)
+        self.filter_characters = QCheckBox()
+        self.filter_characters.setChecked(bool(cfg.get("context_filter_characters", False)))
+        form.addRow("• filter characters", self.filter_characters)
+        self.filter_places = QCheckBox()
+        self.filter_places.setChecked(bool(cfg.get("context_filter_places", True)))
+        form.addRow("• filter places", self.filter_places)
+        self.filter_terms = QCheckBox()
+        self.filter_terms.setChecked(bool(cfg.get("context_filter_terms", True)))
+        form.addRow("• filter terms", self.filter_terms)
+
         root.addLayout(form)
 
         save = QPushButton("Save")
@@ -117,6 +130,10 @@ class SettingsView(QWidget):
         cfg["max_concurrent_chapters"] = _to_number(self.max_concurrent.text(), cfg.get("max_concurrent_chapters", 4))
         cfg["context_mode"] = self.context_mode.isChecked()
         cfg["notes_mode"] = self.notes_mode.isChecked()
+        cfg["context_filter_enabled"] = self.context_filter.isChecked()
+        cfg["context_filter_characters"] = self.filter_characters.isChecked()
+        cfg["context_filter_places"] = self.filter_places.isChecked()
+        cfg["context_filter_terms"] = self.filter_terms.isChecked()
         try:
             self.controller.save_config(cfg)
         except Exception as e:
