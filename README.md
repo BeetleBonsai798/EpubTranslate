@@ -1,288 +1,131 @@
-# EpubTranslate
+# EpubTranslate — Library
 
-A powerful desktop application for translating EPUB ebooks using AI language models, with advanced context management and progress tracking.
+A PySide6 desktop application for translating EPUB books with LLMs, organised as a
+multi-book **library**. Import EPUBs, translate chapters (one, a range, all, or only the
+remaining) across **multiple books simultaneously**, read the results in-app, edit and
+translate metadata, and export finished EPUBs.
 
-## Model Optimization
-
-This application has been optimized for **DeepSeek v3.1** and **DeepSeek v3.2**, offering the best price-to-performance ratio for EPUB translation. Users can explore other model options through OpenRouter or custom endpoints, but DeepSeek models are recommended for optimal results and cost efficiency.
+Optimised for **DeepSeek v3.1 / v3.2** via OpenRouter or a custom OpenAI-compatible
+endpoint, but any compatible model works.
 
 ## Features
 
-### Core Translation Capabilities
-- **AI-Powered Translation**: Translate entire EPUB books using state-of-the-art language models via OpenRouter or custom endpoints
-- **Intelligent Chunking**: Automatically splits large chapters into manageable chunks based on token count
-- **Multi-Provider Fallback**: Configurable provider list with automatic fallback if one fails
-- **Streaming Translation**: Real-time display of translation progress as it happens
-- **Resume Support**: Save and resume translation sessions at any time
-
-### Context Management
-Maintain translation consistency across your entire book:
-- **Character Database**: Track character names with gender information for consistent pronouns
-- **Place Names**: Ensure location names remain consistent throughout the translation
-- **Terminology**: Manage specialized terms (spells, weapons, skills, items, etc.) with categories
-- **Translation Notes**: Optional note-taking system for translator preferences and decisions
-
-### Advanced Features
-- **Chapter Overview**: Visual table showing translation status, file sizes, and timestamps for all chapters
-- **Previous Context**: Send previous chapters/chunks as context for better translation continuity
-- **Concurrent Workers**: Process multiple chapters simultaneously (limited to 1 when context mode is enabled)
-- **EPUB Rebuilding**: Automatically reconstructs translated EPUB with:
-  - AI-translated table of contents
-  - Preserved original structure and formatting
-  - Proper language metadata
-- **Power Steering Mode**: Toggle between different instruction placement strategies for the AI model
-- **Flexible Chapter Selection**: Choose specific chapters by range or CSV list
-
-## Screenshots
-
-![EpubTranslate Main Interface](screenshots/screenshot_1.png)
-
-The application features a comprehensive PyQt5-based GUI with:
-- File selection and EPUB parsing
-- Model and provider selection with live API fetching
-- Multiple tabs for settings, context data, progress tracking, and logs
-- Color-coded chapter status indicators
-- Real-time translation preview
+- **Library** — import EPUBs into a managed library (the originals are copied in, never
+  modified); browse them as a cover grid with search and sort.
+- **Per-book view** with tabs:
+  - **Chapters** — the table of contents with live status badges
+    (new / queued / translating / done / failed); translate Selected, a Range, All, or
+    Remaining. Double-click a chapter to read it.
+  - **Reader** — in-app rendering with a Translated / Original / Side-by-side toggle.
+  - **Metadata** — edit title, author(s), description, tags, language, series, publisher;
+    replace the cover; per-field **Translate** button.
+  - **Glossary** — view/edit the per-book characters, places, terms, and notes databases.
+- **Simultaneous translation** — multiple books translate at once under a single global
+  concurrency cap; each book uses one worker when context mode is on.
+- **Activity** — live status of every running/queued chapter across all books, with a
+  **Stop** (per book) and **Stop all** control.
+- **Debug** — a live, color-coded log stream per worker (chunking, context filtering,
+  extracted entities, errors).
+- **Context management** — character/place/term/notes databases keep names and
+  terminology consistent; optional relevance filtering trims what's sent per chunk.
+- **Per-book overrides** — any book can override global defaults (model, temperature,
+  context mode, etc.) from its **Book settings** dialog.
+- **Export** — rebuilds the EPUB with translated chapters, your edited metadata and cover,
+  and translated table-of-contents titles.
 
 ## Installation
 
 ### Prerequisites
-- Python 3.8 or higher
-- An API key from [OpenRouter](https://openrouter.ai/) or a custom LLM endpoint
+- Python 3.9+
+- A system installation of **Pandoc** (used via pypandoc for HTML/Markdown conversion).
+- An API key from [OpenRouter](https://openrouter.ai/) or a custom LLM endpoint.
 
-### Setup
+### Setup (with `uv`)
+```bash
+uv sync
+# or, with pip:
+pip install -e .
+```
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/BeetleBonsai798/EpubTranslate.git
-   cd EpubTranslate
-   ```
+Configure secrets and settings:
+```bash
+cp .env.example .env                                       # add your API keys
+cp translator_config.json.example translator_config.json  # optional; tune defaults
+```
 
-2. **Create a virtual environment** (recommended)
-   ```bash
-   python -m venv .venv
-
-   # On Windows
-   .venv\Scripts\activate
-
-   # On macOS/Linux
-   source .venv/bin/activate
-   ```
-
-3. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Configure API keys**
-   ```bash
-   # Copy the example environment file
-   cp .env.example .env
-
-   # Edit .env and add your API keys
-   # OPENROUTER_API_KEY=your_openrouter_api_key_here
-   # CUSTOM_ENDPOINT_URL=https://your-custom-endpoint.com/v1
-   # CUSTOM_ENDPOINT_KEY=your_custom_endpoint_key_here
-   ```
-
-5. **Configure translation settings** (optional)
-   ```bash
-   # Copy the example config file
-   cp translator_config.json.example translator_config.json
-
-   # Edit translator_config.json to customize default settings
-   ```
-
-**Note:** The `prompts_config.json` file contains AI prompts and translation instructions. It's already configured and typically doesn't need modification unless you want to customize the translation style or prompts.
+`.env` holds API keys (e.g. `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`,
+`CUSTOM_ENDPOINT_URL`, `CUSTOM_ENDPOINT_KEY`). You can also set provider/model and keys
+in-app from the **Settings** screen.
 
 ## Usage
-
-### Starting the Application
 
 ```bash
 python main.py
 ```
 
-### Basic Workflow
+1. **Import** an EPUB (Library → Import EPUB).
+2. **Open** a book; in **Chapters**, choose **Translate ▾** → Selected / Range… / All /
+   Remaining.
+3. Watch progress live in the chapter list, the **Activity** screen, and the **Debug**
+   log. Start more books to translate them in parallel.
+4. **Read** translations in the **Reader** tab; refine **Metadata** and **Glossary**.
+5. **Export EPUB** from the book header when you're done.
 
-1. **Load EPUB File**
-   - Click "Browse" to select your EPUB file
-   - The application will automatically parse chapters
+Configure the model, provider, API keys, tuning, concurrency cap, and context filtering
+under **Settings** (⚙). Override any of these for a single book via **Book settings**.
 
-2. **Configure API Settings**
-   - Select OpenRouter or Custom Endpoint
-   - Choose your preferred AI model
-   - Select providers (for OpenRouter)
+## Library layout
 
-3. **Select Chapters**
-   - Choose "Range" or "CSV" mode
-   - Specify which chapters to translate
-
-4. **Configure Translation Settings**
-   - Adjust temperature, max tokens, and other parameters
-   - Enable/disable context mode, notes mode, etc.
-   - Set concurrent workers (limited to 1 with context mode)
-
-5. **Start Translation**
-   - Click "Start Translation"
-   - Monitor progress in the Chapter Overview tab
-   - View real-time translation in the Raw JSON Output tab
-   - Check individual worker logs for debugging
-
-6. **Build Final EPUB**
-   - Once all chapters are completed, click "Build EPUB"
-   - The application will translate the table of contents
-   - Final EPUB will be saved in the output directory
-
-### Output Structure
-
-For each translated EPUB, a directory is created:
-
+The managed library lives at `~/.epub-translator/library/`:
 ```
-{epub_name}_translated/
-├── xhtml/
-│   ├── 1.xhtml          # Translated chapter files
-│   ├── 2.xhtml
-│   └── ...
-├── context/
-│   ├── {epub_name}_characters.json
-│   ├── {epub_name}_places.json
-│   ├── {epub_name}_terms.json
-│   └── {epub_name}_notes.json
-└── {epub_name}_translated.epub  # Final translated book
+library/
+├── library.db                  # SQLite catalog: books, chapters, status, overrides
+└── {book_id}/
+    ├── original.epub           # imported copy of the source
+    ├── cover.*                 # extracted/replaced cover
+    ├── xhtml/{n}.xhtml         # translated chapters
+    └── context/                # characters/places/terms/notes/toc JSON
 ```
 
-## Configuration
+## Architecture
 
-The application uses three configuration files:
-- **`.env`**: API keys and endpoints (create from `.env.example`)
-- **`translator_config.json`**: Translation settings and preferences (create from `translator_config.json.example`)
-- **`prompts_config.json`**: AI prompts and instructions (already included, rarely needs modification)
+- **`src/translator/library/`** — the multi-book layer:
+  - `book_manager.py` (import/list/delete; owns the catalog) · `database.py` (SQLite,
+    thread-safe) · `models.py` (Book/Chapter/BookMetadata) · `paths.py` ·
+    `settings.py` (global defaults + per-book overrides) ·
+    `job_scheduler.py` (global concurrency cap) ·
+    `translation_runner.py` / `translation_controller.py` (Qt threads → engine) ·
+    `app_controller.py` (top-level orchestration).
+- **`src/translator/epub/`** — `epub_importer.py` (metadata/cover/chapters),
+  `book_loader.py` (chapters + TOC map), `epub_exporter.py` (rebuild with metadata +
+  translated TOC), `toc_titles.py`.
+- **`src/translator/core/`** — the translation engine: `translation_worker.py`
+  (chunking, LLM calls with provider failover, response parsing, context extraction),
+  `translation_service.py` (per-book worker setup), `context_manager.py`,
+  `context_filter.py`, `prompts.py`, `metadata_translator.py`, `providers.py`.
+- **`src/translator/ui/`** — `app_shell.py` (nav rail + content), `library_view.py`,
+  `book_view.py`, `chapters_view.py`, `reader_view.py`, `metadata_editor.py`,
+  `glossary_view.py`, `activity_view.py`, `debug_view.py`, `settings_view.py`,
+  `overrides_dialog.py`, `theme.py`.
 
-### Environment Variables (.env)
+## Testing
 
+The headless layers are unit-tested:
 ```bash
-# OpenRouter API Configuration
-OPENROUTER_API_KEY=your_openrouter_api_key_here
-
-# Custom Endpoint Configuration (e.g., chutes.ai)
-CUSTOM_ENDPOINT_URL=https://llm.chutes.ai/v1
-CUSTOM_ENDPOINT_KEY=your_custom_endpoint_key_here
+uv pip install "pytest>=8.0"     # the project venv has no pip; use uv
+python -m pytest tests/library -q
 ```
+The UI is verified by running the app.
 
-### Translation Settings (translator_config.json)
+## Configuration files
 
-```json
-{
-  "use_custom_endpoint": false,
-  "custom_endpoint_model": "deepseek-ai/DeepSeek-V3.2-Exp",
-  "model": "deepseek/deepseek-v3.2-exp",
-  "chunk_tokens": 7000,
-  "temperature": 0.9,
-  "max_tokens": 12000,
-  "frequency_penalty": 0.0,
-  "top_p": 0.95,
-  "top_k": 0,
-  "timeout": 10.0,
-  "retries_per_provider": 2,
-  "selected_providers": [
-    "novita/fp8",
-    "siliconflow/fp8",
-    "deepinfra/fp4",
-    "gmicloud/fp8"
-  ],
-  "context_mode": true,
-  "notes_mode": false,
-  "send_previous": false,
-  "previous_chapters": 1,
-  "send_previous_chunks": false,
-  "compress_paragraphs": false,
-  "concurrent_workers": 1,
-  "chapter_selection_mode": "range",
-  "start_chapter": "1",
-  "end_chapter": "1",
-  "csv_chapters": "",
-  "last_epub_path": ""
-}
-```
-
-## Key Parameters Explained
-
-- **chunk_tokens**: Maximum tokens per translation chunk (default: 7000)
-- **temperature**: Controls randomness in translation (0.0-2.0, higher = more creative)
-- **max_tokens**: Maximum tokens in the response
-- **context_mode**: Enable to maintain character/place/term consistency
-- **send_previous**: Include previous chapters as context
-- **send_previous_chunks**: Include previous chunks from current chapter as context
-- **concurrent_workers**: Number of chapters to process simultaneously
-
-## Tips for Best Results
-
-1. **Enable Context Mode**: For novels and fiction, context mode ensures consistent character names and terminology
-2. **Start with Lower Temperature**: Use 0.7-0.9 for more consistent translations; increase for more creative output
-3. **Choose Appropriate Models**: Larger models generally produce better translations but cost more
-4. **Use Provider Fallback**: Configure multiple providers to ensure translation continues even if one fails
-5. **Monitor Token Usage**: Keep chunk_tokens reasonable (5000-8000) to avoid timeouts
-6. **Review Context Data**: Periodically check the Characters/Places/Terms tabs to ensure accuracy
-
-## Logging
-
-Logs are stored in `~/.epub-translator/logs/translator.log`
-
-Individual worker logs are also displayed in the GUI for debugging.
-
-## Troubleshooting
-
-### Common Issues
-
-**Translation fails with timeout errors:**
-- Reduce `chunk_tokens` value
-- Increase `timeout` value
-- Try a different provider
-
-**Inconsistent character names:**
-- Enable `context_mode`
-- Manually review and edit the Characters database in the GUI
-- Ensure `concurrent_workers` is set to 1 when using context mode
-
-**EPUB build fails:**
-- Ensure all chapters are completed (green status in Chapter Overview)
-- Check that output directory is writable
-- Review logs for specific errors
-
-**API key errors:**
-- Verify `.env` file exists and contains valid API keys
-- Check that API keys have sufficient credits
-- Ensure endpoint URLs are correct
-
-## Technical Details
-
-### Technology Stack
-- **GUI**: PyQt5
-- **EPUB Handling**: ebooklib
-- **HTML/Markdown Conversion**: pypandoc, BeautifulSoup4
-- **Token Counting**: tiktoken (OpenAI tokenizer)
-- **API Client**: openai (compatible with OpenRouter and custom endpoints)
-
-### Architecture
-- **Main Window** (`src/translator/ui/main_window.py`): PyQt5 application interface
-- **Translation Worker** (`src/translator/core/translation_worker.py`): Handles chapter translation with streaming
-- **Context Manager** (`src/translator/core/context_manager.py`): Manages character/place/term databases
-- **EPUB Rebuilder** (`src/translator/core/epub_rebuilder.py`): Reconstructs translated EPUB files
-- **Config Manager** (`src/translator/config/config_manager.py`): Handles configuration and environment variables
+- **`.env`** — API keys and endpoints (git-ignored).
+- **`translator_config.json`** — runtime settings (git-ignored; created from the example).
+- **`prompts_config.json`** — the LLM system prompt and instruction templates
+  (git-tracked, rarely edited).
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgments
-
-- Built with OpenRouter API for multi-provider LLM access
-- Uses OpenAI-compatible API standards for maximum compatibility
-- Developed in collaboration with Claude (Anthropic)
-
----
-
-**Made with Claude**
+MIT — see [LICENSE](LICENSE).
 
 *Developed by BEETLEBONSAI PRIVATE LIMITED*
