@@ -3,6 +3,7 @@
 import json
 import logging
 import sqlite3
+import threading
 from typing import Any, Dict, List, Optional
 
 from .models import Book, BookMetadata, Chapter
@@ -41,18 +42,22 @@ class LibraryDatabase:
     """Thin SQLite wrapper over the books/chapters catalog."""
 
     def __init__(self, db_path: str):
-        self._conn = sqlite3.connect(db_path)
+        # check_same_thread=False: translation runs on worker QThreads that write
+        # chapter status back here. All access is serialized by self._lock.
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        self._lock = threading.RLock()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def insert_book(self, book: Book) -> None:
         try:
-            with self._conn:
+            with self._lock, self._conn:
                 self._conn.execute(
                     """INSERT INTO books
                        (id, title, authors, description, tags, language, series,
@@ -88,21 +93,23 @@ class LibraryDatabase:
             raise
 
     def get_book(self, book_id: str) -> Optional[Book]:
-        row = self._conn.execute(
-            "SELECT * FROM books WHERE id = ?", (book_id,)
-        ).fetchone()
-        if row is None:
-            return None
-        return self._row_to_book(row)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM books WHERE id = ?", (book_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            return self._row_to_book(row)
 
     def list_books(self) -> List[Book]:
-        rows = self._conn.execute(
-            "SELECT * FROM books ORDER BY import_timestamp, title"
-        ).fetchall()
-        return [self._row_to_book(r) for r in rows]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM books ORDER BY import_timestamp, title"
+            ).fetchall()
+            return [self._row_to_book(r) for r in rows]
 
     def update_metadata(self, book_id: str, metadata: BookMetadata) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 """UPDATE books SET title=?, authors=?, description=?, tags=?,
                    language=?, series=?, publisher=? WHERE id=?""",
@@ -119,7 +126,7 @@ class LibraryDatabase:
             )
 
     def update_settings_overrides(self, book_id: str, overrides: Dict[str, Any]) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE books SET settings_overrides=? WHERE id=?",
                 (json.dumps(overrides), book_id),
@@ -128,20 +135,20 @@ class LibraryDatabase:
     def set_chapter_status(
         self, book_id: str, number: int, status: str, last_error: str = ""
     ) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE chapters SET status=?, last_error=? WHERE book_id=? AND number=?",
                 (status, last_error, book_id, number),
             )
 
     def update_cover_filename(self, book_id: str, filename: str) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE books SET cover_filename=? WHERE id=?", (filename, book_id)
             )
 
     def delete_book(self, book_id: str) -> None:
-        with self._conn:
+        with self._lock, self._conn:
             self._conn.execute("DELETE FROM books WHERE id=?", (book_id,))
 
     def _row_to_book(self, row: sqlite3.Row) -> Book:

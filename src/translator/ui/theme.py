@@ -21,7 +21,7 @@ def build_qss(p) -> str:
     QWidget {{
         background: {p['bg']};
         color: {p['text']};
-        font-size: 14px;
+        font-size: 10pt;
     }}
     QFrame#NavRail {{
         background: {p['surface']};
@@ -33,7 +33,7 @@ def build_qss(p) -> str:
         border-radius: 8px;
         padding: 10px;
         color: {p['muted']};
-        font-size: 20px;
+        font-size: 15pt;
     }}
     QToolButton#NavButton:hover {{ background: {p['surface_alt']}; }}
     QToolButton#NavButton:checked {{
@@ -45,7 +45,7 @@ def build_qss(p) -> str:
         border: 1px solid {p['border']};
         border-radius: 10px;
     }}
-    QLabel#H1 {{ font-size: 22px; font-weight: 600; }}
+    QLabel#H1 {{ font-size: 16pt; font-weight: 600; }}
     QLabel#Muted {{ color: {p['muted']}; }}
     QPushButton {{
         background: {p['accent']};

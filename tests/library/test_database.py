@@ -83,3 +83,24 @@ def test_delete_book_cascades_chapters(tmp_path):
     db.delete_book("abc")
     assert db.get_book("abc") is None
     db.close()
+
+
+def test_cross_thread_access(tmp_path):
+    import threading
+
+    db = LibraryDatabase(str(tmp_path / "library.db"))
+    db.insert_book(make_book())
+    errors = []
+
+    def worker():
+        try:
+            db.set_chapter_status("abc", 1, "done", "")
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join()
+    assert not errors, errors
+    assert db.get_book("abc").chapters[0].status == "done"
+    db.close()
