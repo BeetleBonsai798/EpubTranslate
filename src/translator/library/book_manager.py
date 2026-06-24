@@ -63,6 +63,9 @@ class BookManager:
     def update_metadata(self, book_id: str, metadata: BookMetadata) -> None:
         self._db.update_metadata(book_id, metadata)
 
+    def update_settings_overrides(self, book_id: str, overrides: dict) -> None:
+        self._db.update_settings_overrides(book_id, overrides)
+
     def set_cover(self, book_id: str, src_image_path: str) -> str:
         ext = os.path.splitext(src_image_path)[1].lower() or ".jpg"
         filename = "cover" + ext

@@ -50,7 +50,7 @@ def main():
             book = controller.get_book(book_id)
             if book is None:
                 return
-            view = BookView(book, controller)
+            view = BookView(book, controller, translator=translator)
             view.back.connect(lambda: (shell.show_library(), library.refresh()))
             view.translate_requested.connect(translator.start_translation)
             view.stop_requested.connect(translator.stop_book)

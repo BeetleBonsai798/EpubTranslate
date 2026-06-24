@@ -2,12 +2,13 @@
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QDialog, QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .chapters_view import ChaptersView
 from .glossary_view import GlossaryView
 from .metadata_editor import MetadataEditor
+from .overrides_dialog import OverridesDialog
 from .reader_view import ReaderView
 
 
@@ -17,10 +18,11 @@ class BookView(QWidget):
     export_requested = Signal(str)
     stop_requested = Signal(str)
 
-    def __init__(self, book, controller):
+    def __init__(self, book, controller, translator=None):
         super().__init__()
         self.book = book
         self.controller = controller
+        self.translator = translator
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 24, 24, 24)
@@ -35,6 +37,10 @@ class BookView(QWidget):
         title.setObjectName("H1")
         header.addWidget(title)
         header.addStretch(1)
+        settings_btn = QPushButton("Book settings")
+        settings_btn.setObjectName("Ghost")
+        settings_btn.clicked.connect(self._edit_overrides)
+        header.addWidget(settings_btn)
         stop_btn = QPushButton("Stop")
         stop_btn.setObjectName("Ghost")
         stop_btn.clicked.connect(lambda: self.stop_requested.emit(self.book.id))
@@ -60,6 +66,16 @@ class BookView(QWidget):
     def _open_reader(self, number):
         self.reader_view.show_chapter(number)
         self.tabs.setCurrentWidget(self.reader_view)
+
+    def _edit_overrides(self):
+        dialog = OverridesDialog(self.book, self.controller.config, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        overrides = dialog.get_overrides()
+        self.controller.update_settings_overrides(self.book.id, overrides)
+        self.book.settings_overrides = overrides
+        if self.translator is not None:
+            self.translator.invalidate_book(self.book.id)
 
     def on_chapter_status(self, book_id, number, status, error):
         if book_id == self.book.id:

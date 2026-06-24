@@ -76,6 +76,10 @@ class TranslationController(QObject):
     def is_translating(self, book_id: str) -> bool:
         return self._scheduler.book_active_count(book_id) > 0
 
+    def invalidate_book(self, book_id: str) -> None:
+        """Drop the cached service so the next translation picks up new overrides."""
+        self._services.pop(book_id, None)
+
     def stop_book(self, book_id: str) -> None:
         for n in self._scheduler.cancel_book(book_id):
             self._app.book_manager.set_chapter_status(book_id, n, "new", "")

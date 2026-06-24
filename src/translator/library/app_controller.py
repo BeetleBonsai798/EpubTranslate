@@ -65,6 +65,9 @@ class AppController:
         self._sources.pop(book_id, None)
         self.book_manager.delete_book(book_id)
 
+    def update_settings_overrides(self, book_id: str, overrides: Dict[str, Any]) -> None:
+        self.book_manager.update_settings_overrides(book_id, overrides)
+
     def cover_path(self, book: Book) -> Optional[str]:
         if not book.cover_filename:
             return None
