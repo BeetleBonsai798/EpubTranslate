@@ -22,7 +22,7 @@ class MetadataEditor(QWidget):
         self.controller = controller
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(24, 24, 24, 24)
         root.setSpacing(16)
 
         top = QHBoxLayout()

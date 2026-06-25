@@ -1,8 +1,11 @@
 """A single book's detail view: header + Chapters/Reader/Metadata/Glossary tabs."""
 
+import logging
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget,
+    QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTabWidget,
+    QVBoxLayout, QWidget,
 )
 
 from .chapters_view import ChaptersView
@@ -11,12 +14,15 @@ from .metadata_editor import MetadataEditor
 from .overrides_dialog import OverridesDialog
 from .reader_view import ReaderView
 
+logger = logging.getLogger(__name__)
+
 
 class BookView(QWidget):
     back = Signal()
     translate_requested = Signal(str, list)
     export_requested = Signal(str)
     stop_requested = Signal(str)
+    clear_requested = Signal(str)
 
     def __init__(self, book, controller, translator=None):
         super().__init__()
@@ -45,6 +51,10 @@ class BookView(QWidget):
         stop_btn.setObjectName("Ghost")
         stop_btn.clicked.connect(lambda: self.stop_requested.emit(self.book.id))
         header.addWidget(stop_btn)
+        clear_btn = QPushButton("Clear translation")
+        clear_btn.setObjectName("Danger")
+        clear_btn.clicked.connect(self._clear_translation)
+        header.addWidget(clear_btn)
         export_btn = QPushButton("Export EPUB")
         export_btn.clicked.connect(lambda: self.export_requested.emit(self.book.id))
         header.addWidget(export_btn)
@@ -57,6 +67,8 @@ class BookView(QWidget):
         )
         self.reader_view = ReaderView(book, controller)
         self.chapters_view.read_requested.connect(self._open_reader)
+        self.chapters_view.delete_translation_requested.connect(
+            self._delete_chapter_translations)
         self.tabs.addTab(self.chapters_view, "Chapters")
         self.tabs.addTab(self.reader_view, "Reader")
         self.tabs.addTab(MetadataEditor(book, controller), "Metadata")
@@ -76,6 +88,41 @@ class BookView(QWidget):
         self.book.settings_overrides = overrides
         if self.translator is not None:
             self.translator.invalidate_book(self.book.id)
+
+    def _clear_translation(self):
+        confirm = QMessageBox.question(
+            self, "Clear translation",
+            f"Delete all translated files and context for "
+            f"“{self.book.metadata.title or self.book.id}”?\n\n"
+            "The book, cover and metadata are kept; every chapter resets to "
+            "untranslated. This cannot be undone.",
+        )
+        if confirm == QMessageBox.Yes:
+            self.clear_requested.emit(self.book.id)
+
+    def _delete_chapter_translations(self, numbers):
+        if not numbers:
+            return
+        n = len(numbers)
+        confirm = QMessageBox.question(
+            self, "Delete translation",
+            f"Delete the translation for {n} selected chapter(s)? "
+            "They will reset to untranslated. This cannot be undone.",
+        )
+        if confirm != QMessageBox.Yes:
+            return
+        try:
+            if self.translator is not None:
+                # Routed through the controller so status changes propagate to
+                # the chapter list, Activity view and library card.
+                self.translator.clear_chapters(self.book.id, numbers)
+            else:
+                self.controller.delete_chapter_translations(self.book.id, numbers)
+                for num in numbers:
+                    self.chapters_view.set_status(num, "new")
+        except Exception as e:
+            logger.error("Delete chapter translation failed: %s", e, exc_info=True)
+            QMessageBox.critical(self, "Delete failed", str(e))
 
     def on_chapter_status(self, book_id, number, status, error):
         if book_id == self.book.id:

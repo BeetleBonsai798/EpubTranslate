@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS books (
     source_language TEXT NOT NULL DEFAULT '',
     import_timestamp TEXT NOT NULL DEFAULT '',
     settings_overrides TEXT NOT NULL DEFAULT '{}',
-    cover_filename TEXT NOT NULL DEFAULT ''
+    cover_filename TEXT NOT NULL DEFAULT '',
+    source_filename TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS chapters (
     book_id TEXT NOT NULL,
@@ -49,7 +50,14 @@ class LibraryDatabase:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        self._migrate()
         self._lock = threading.RLock()
+
+    def _migrate(self) -> None:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(books)").fetchall()}
+        if "source_filename" not in cols:
+            self._conn.execute("ALTER TABLE books ADD COLUMN source_filename TEXT NOT NULL DEFAULT ''")
+            self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -62,8 +70,8 @@ class LibraryDatabase:
                     """INSERT INTO books
                        (id, title, authors, description, tags, language, series,
                         publisher, source_language, import_timestamp,
-                        settings_overrides, cover_filename)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        settings_overrides, cover_filename, source_filename)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         book.id,
                         book.metadata.title,
@@ -77,6 +85,7 @@ class LibraryDatabase:
                         book.import_timestamp,
                         json.dumps(book.settings_overrides),
                         book.cover_filename,
+                        book.source_filename,
                     ),
                 )
                 self._conn.executemany(
@@ -141,11 +150,33 @@ class LibraryDatabase:
                 (status, last_error, book_id, number),
             )
 
+    def reset_chapter_statuses(self, book_id: str) -> None:
+        """Set every chapter back to 'new' (used when clearing a translation)."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE chapters SET status='new', last_error='' WHERE book_id=?",
+                (book_id,),
+            )
+
     def update_cover_filename(self, book_id: str, filename: str) -> None:
         with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE books SET cover_filename=? WHERE id=?", (filename, book_id)
             )
+
+    def update_source_filename(self, book_id: str, source_filename: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE books SET source_filename=? WHERE id=?",
+                (source_filename, book_id),
+            )
+
+    def find_by_title(self, title: str) -> List[Book]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM books WHERE title = ?", (title,)
+            ).fetchall()
+            return [self._row_to_book(r) for r in rows]
 
     def delete_book(self, book_id: str) -> None:
         with self._lock, self._conn:
@@ -168,6 +199,7 @@ class LibraryDatabase:
             import_timestamp=row["import_timestamp"],
             settings_overrides=json.loads(row["settings_overrides"]),
             cover_filename=row["cover_filename"],
+            source_filename=row["source_filename"],
         )
         chapter_rows = self._conn.execute(
             "SELECT * FROM chapters WHERE book_id=? ORDER BY number", (row["id"],)

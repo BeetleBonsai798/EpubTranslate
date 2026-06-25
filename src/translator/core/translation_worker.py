@@ -52,7 +52,8 @@ class TranslationWorker(QObject):
                  providers_list=None, api_key="", epub_book=None, endpoint_config=None,
                  retries_per_provider=1, embedding_config=None,
                  toc_map=None, previous_toc_count=10,
-                 reasoning_config=None, json_output_mode='off'):
+                 reasoning_config=None, json_output_mode='off',
+                 log_requests=False):
         super().__init__()
         self.output_folder = output_folder
 
@@ -89,6 +90,7 @@ class TranslationWorker(QObject):
             'exclude': False,
         }
         self.json_output_mode = json_output_mode
+        self.log_requests = log_requests
 
         # Endpoint configuration
         openrouter = PROVIDERS['openrouter']
@@ -247,7 +249,7 @@ class TranslationWorker(QObject):
                         original_chapter,
                         'markdown',
                         format='html',
-                        extra_args=['--wrap=preserve']
+                        extra_args=['--wrap=preserve', '--eol=lf']
                     )
                 except Exception as e:
                     self.update_progress.emit(
@@ -271,7 +273,7 @@ class TranslationWorker(QObject):
                             translated_xhtml,
                             'markdown',
                             format='html',
-                            extra_args=['--wrap=preserve']
+                            extra_args=['--wrap=preserve', '--eol=lf']
                         )
 
                         self.previous_chapter_pairs.append({
@@ -372,7 +374,7 @@ class TranslationWorker(QObject):
                 chapter,
                 'markdown',
                 format='html',
-                extra_args=['--wrap=preserve']
+                extra_args=['--wrap=preserve', '--eol=lf']
             )
         except Exception as e:
             import traceback
@@ -524,7 +526,7 @@ class TranslationWorker(QObject):
                 full_translation,
                 'html',
                 format='markdown',
-                extra_args=['--wrap=preserve']
+                extra_args=['--wrap=preserve', '--eol=lf']
             )
 
             # Parse original XHTML to extract structure using XML parser
@@ -612,6 +614,12 @@ class TranslationWorker(QObject):
                 meta_text = re.sub(r'^```\s*$', '', meta_text, flags=re.MULTILINE)
                 meta_text = meta_text.strip()
                 metadata = json.loads(meta_text)
+                # The <english_translation> tag is authoritative for the
+                # translated text. Models sometimes echo a stray "translation"
+                # key in the metadata JSON (usually empty); never let it clobber
+                # the translation already extracted from the tag.
+                if 'translation' in result:
+                    metadata.pop('translation', None)
                 result.update(metadata)
             except json.JSONDecodeError as e:
                 self.update_progress.emit(
@@ -884,6 +892,11 @@ class TranslationWorker(QObject):
         chunk_message = "\n\n".join(bundled_context_parts + [f"<source_text>\n{chunk}\n</source_text>"])
         base_messages.append({"role": "user", "content": chunk_message})
 
+        # Stream the exact request sent to the model so the source markdown
+        # (including ::: div fences) can be inspected in the Debug view.
+        if self.log_requests:
+            self._emit_request_debug(base_messages, chapter_number, chunk_index)
+
         # Attempt translation with provider fallback
         self._last_toc_response = None
         result = self._attempt_translation(base_messages, toc_entries=toc_entries, source_chunk=chunk)
@@ -904,6 +917,56 @@ class TranslationWorker(QObject):
                         )
 
         return result
+
+    def _emit_request_debug(self, messages, chapter_number, chunk_index):
+        """Dump the full outgoing request (every message) to the Debug stream."""
+        self.update_progress.emit(
+            f"\n📤 REQUEST → model (ch {chapter_number}, chunk {chunk_index}), "
+            f"{len(messages)} message(s):\n",
+            self.worker_id, "#7c3aed"
+        )
+        for i, msg in enumerate(messages):
+            self.update_progress.emit(
+                f"  ──[{i}] role={msg.get('role', '?')}──\n", self.worker_id, "#7c3aed"
+            )
+            self.update_progress.emit(
+                f"{msg.get('content', '')}\n", self.worker_id, "gray"
+            )
+        self.update_progress.emit("📤 END REQUEST\n", self.worker_id, "#7c3aed")
+
+    def _describe_fence_mismatch(self, source_chunk, translated_text):
+        """Human-readable diff of ::: fence lines in source vs response."""
+        source_fences = self._DIV_FENCE_RE.findall(source_chunk)
+        translated_fences = self._DIV_FENCE_RE.findall(translated_text)
+        lines = [
+            f"   source has {len(source_fences)} ::: fence line(s), "
+            f"response has {len(translated_fences)}:",
+            "   ──SOURCE fences──",
+        ]
+        lines += [f"     [{i}] {f}" for i, f in enumerate(source_fences)]
+        lines.append("   ──RESPONSE fences──")
+        lines += [f"     [{i}] {f}" for i, f in enumerate(translated_fences)]
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _visualize_whitespace(s):
+        """Render invisible characters so fence diffs are readable in the log."""
+        return (s.replace('\r', '␍').replace('\t', '⇥')
+                 .replace('　', '⟦FW⟧').replace(' ', '·'))
+
+    def _describe_fence_repair(self, source_chunk, translated_text):
+        """Show which ::: fence lines were altered (same count, byte-diff)."""
+        source_fences = self._DIV_FENCE_RE.findall(source_chunk)
+        translated_fences = self._DIV_FENCE_RE.findall(translated_text)
+        lines = []
+        for i, (src, trans) in enumerate(zip(source_fences, translated_fences)):
+            if src != trans:
+                lines.append(f"   [{i}] response: \"{self._visualize_whitespace(trans)}\"")
+                lines.append(f"       source  : \"{self._visualize_whitespace(src)}\"")
+        if not lines:
+            return ""
+        return ("   (· = space, ⇥ = tab, ␍ = carriage return, ⟦FW⟧ = full-width space)\n"
+                + "\n".join(lines) + "\n")
 
     def _build_metadata_schema(self, has_toc=False):
         """Build the metadata JSON schema (structured fields only, not translation).
@@ -1002,6 +1065,13 @@ class TranslationWorker(QObject):
         """
         parts = [SYSTEM_PROMPT, BASE_INSTRUCTION]
 
+        # In JSON mode `translation` is a real JSON key alongside the metadata
+        # fields, so it belongs in the numbered field list. In the XML modes the
+        # translation goes in the <english_translation> tag (described by
+        # <response_format>), so listing it as a numbered metadata-peer field
+        # only invites the model to also emit a stray "translation" JSON key.
+        use_json_format = self.json_output_mode in ('json_schema', 'json_object')
+
         # Output fields, numbered in the order the model should produce them
         field_parts = []
         n = 1
@@ -1011,11 +1081,13 @@ class TranslationWorker(QObject):
             field_parts.append(TERMS_INSTRUCTION.format(number=n)); n += 1
         if self.notes_mode:
             field_parts.append(NOTES_DETAILED_INSTRUCTION.format(number=n)); n += 1
-        field_parts.append(TRANSLATION_INSTRUCTION.format(number=n)); n += 1
+        if use_json_format:
+            field_parts.append(TRANSLATION_INSTRUCTION.format(number=n)); n += 1
         if has_toc:
             field_parts.append(TOC_INSTRUCTION.format(number=n)); n += 1
 
-        parts.append("<output_fields>\n" + "\n".join(field_parts) + "\n</output_fields>")
+        if field_parts:
+            parts.append("<output_fields>\n" + "\n".join(field_parts) + "\n</output_fields>")
 
         if self.notes_mode:
             parts.append(NOTES_MANAGEMENT_INSTRUCTION)
@@ -1308,16 +1380,20 @@ class TranslationWorker(QObject):
                             source_chunk, json_data['translation']
                         )
                         if fence_status == 'repaired':
+                            fence_detail = self._describe_fence_repair(
+                                source_chunk, json_data['translation'])
                             json_data['translation'] = repaired_text
                             self.update_progress.emit(
                                 "\n🔧 Repaired altered ::: div fence lines "
-                                "(restored originals from source)\n",
+                                "(restored originals from source)\n" + fence_detail,
                                 self.worker_id, "orange"
                             )
                         elif fence_status == 'invalid':
                             self.update_progress.emit(
                                 "\n⚠️ Response dropped or invented ::: div fence lines "
-                                "(fence count mismatch with source), treating as invalid...\n",
+                                "(fence count mismatch with source), treating as invalid...\n"
+                                + self._describe_fence_mismatch(
+                                    source_chunk, json_data['translation']),
                                 self.worker_id, "orange"
                             )
                             json_data = None

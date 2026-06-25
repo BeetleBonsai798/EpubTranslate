@@ -1,6 +1,8 @@
 """Non-Qt application controller: owns the library and global config."""
 
 import logging
+import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ..config.config_manager import ConfigManager
@@ -28,6 +30,13 @@ def build_endpoint_config(config: Dict[str, Any]) -> Dict[str, str]:
 def resolve_model(config: Dict[str, Any]) -> str:
     provider = PROVIDERS[config.get("endpoint_type", "openrouter")]
     return config.get(provider.model_config_key, "")
+
+
+def safe_filename(name: str) -> str:
+    """Sanitise a book title for use as a file/folder name."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", (name or "").strip())
+    name = name.rstrip(". ")
+    return name or "book"
 
 
 def resolve_providers_list(config: Dict[str, Any]) -> List[str]:
@@ -64,6 +73,14 @@ class AppController:
     def delete_book(self, book_id: str) -> None:
         self._sources.pop(book_id, None)
         self.book_manager.delete_book(book_id)
+
+    def clear_translation(self, book_id: str) -> None:
+        """Delete translated files + context and reset chapters to 'new'."""
+        self.book_manager.clear_translation(book_id)
+
+    def delete_chapter_translations(self, book_id: str, numbers) -> None:
+        """Delete translated XHTML for specific chapters; reset them to 'new'."""
+        self.book_manager.delete_chapter_translations(book_id, numbers)
 
     def update_settings_overrides(self, book_id: str, overrides: Dict[str, Any]) -> None:
         self.book_manager.update_settings_overrides(book_id, overrides)
@@ -117,6 +134,37 @@ class AppController:
         if toc_titles:
             exporter.apply_toc_titles(toc_titles)
         exporter.write(output_path)
+
+    def export_book_to_folder(self, book_id: str, dest_folder: str,
+                              subfolder: bool = True) -> str:
+        """Build the translated EPUB and save it under ``dest_folder``.
+
+        When ``subfolder`` is True the EPUB lands in
+        ``{dest_folder}/{source_filename}_translated/`` alongside copies of the
+        translated xhtml and context directories.
+        Otherwise it is written flat as ``{dest_folder}/{title}.epub``.
+        """
+        book = self.get_book(book_id)
+        name = safe_filename(book.metadata.title if book else book_id)
+        base = Path(dest_folder)
+        if subfolder:
+            folder_name = safe_filename(book.source_filename if book and book.source_filename else name)
+            base = base / f"{folder_name}_translated"
+        base.mkdir(parents=True, exist_ok=True)
+        out_path = base / f"{name}.epub"
+        self.export_book(book_id, str(out_path))
+        if subfolder:
+            import shutil
+            for src_dir, dest_name in [
+                (self.book_manager.paths.xhtml_dir(book_id), "xhtml"),
+                (self.book_manager.paths.context_dir(book_id), "context"),
+            ]:
+                if src_dir.exists():
+                    dest_dir = base / dest_name
+                    if dest_dir.exists():
+                        shutil.rmtree(str(dest_dir))
+                    shutil.copytree(str(src_dir), str(dest_dir))
+        return str(out_path)
 
     def close(self) -> None:
         self.book_manager.close()

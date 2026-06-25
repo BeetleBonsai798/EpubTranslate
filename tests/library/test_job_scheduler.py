@@ -75,6 +75,18 @@ def test_cancel_all_returns_pending_jobs():
     assert sched.pending_count() == 0
 
 
+def test_raising_cap_starts_more_jobs_live():
+    runner = ManualRunner()
+    sched = JobScheduler(max_concurrent=1, runner=runner)
+    sched.submit_book("A", [1, 2, 3], single_worker=False)
+    assert sched.active_count() == 1
+    assert sched.pending_count() == 2
+    # Raising the cap should immediately pump pending jobs into flight.
+    sched.set_max_concurrent(3)
+    assert sched.active_count() == 3
+    assert sched.pending_count() == 0
+
+
 def test_all_jobs_eventually_run():
     runner = ManualRunner()
     sched = JobScheduler(max_concurrent=2, runner=runner)

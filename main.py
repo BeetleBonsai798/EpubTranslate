@@ -35,12 +35,7 @@ def main():
 
         library = LibraryView(controller, translator=translator)
         activity = ActivityView()
-        activity.set_title_lookup(
-            lambda book_id: (
-                controller.get_book(book_id).metadata.title
-                if controller.get_book(book_id) else book_id
-            )
-        )
+        activity.set_book_lookup(controller.get_book)
         activity.stop_all.connect(translator.stop_all)
         debug = DebugView()
         translator.worker_log.connect(debug.on_worker_log)
@@ -67,11 +62,25 @@ def main():
                     return
                 QMessageBox.information(shell, "Exported", f"Saved to {path}")
             view.export_requested.connect(do_export)
+
+            def do_clear(bid):
+                try:
+                    translator.clear_translation(bid)
+                except Exception as e:
+                    logger.error("Clear translation failed: %s", e, exc_info=True)
+                    QMessageBox.critical(shell, "Clear failed", str(e))
+                    return
+                library.update_book_progress(bid)
+                open_book(bid)  # rebuild the detail with reset state
+            view.clear_requested.connect(do_clear)
+
             state["book_view"] = view
             shell.open_detail(view)
 
         def on_status(book_id, number, status, error):
             activity.on_chapter_status(book_id, number, status, error)
+            if status in ("done", "failed", "new"):
+                library.update_book_progress(book_id)
             bv = state["book_view"]
             if bv is not None:
                 bv.on_chapter_status(book_id, number, status, error)
@@ -82,7 +91,14 @@ def main():
         shell.add_page(library, 0)
         shell.add_page(activity, 1)
         shell.add_page(debug, 2)
-        shell.add_page(SettingsView(controller), 3)
+        def on_settings_saved(cfg):
+            translator.set_max_concurrent(cfg.get("max_concurrent_chapters", 4))
+            # Drop cached per-book services so new model/temperature/top_p/etc.
+            # take effect on the next translation, even for already-translated books.
+            translator.invalidate_all()
+
+        settings = SettingsView(controller, on_saved=on_settings_saved)
+        shell.add_page(settings, 3)
         shell.resize(1200, 800)
         shell.show()
         sys.exit(app.exec())

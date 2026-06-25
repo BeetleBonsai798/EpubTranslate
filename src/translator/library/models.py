@@ -41,4 +41,5 @@ class Book:
     import_timestamp: str = ""
     settings_overrides: Dict[str, Any] = field(default_factory=dict)
     cover_filename: str = ""
+    source_filename: str = ""
     chapters: List[Chapter] = field(default_factory=list)

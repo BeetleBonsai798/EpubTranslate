@@ -34,6 +34,12 @@ class JobScheduler:
                 self._queue.append(Job(book_id, n))
         self._pump()
 
+    def set_max_concurrent(self, max_concurrent: int) -> None:
+        """Update the global cap live; starts more jobs if the cap was raised."""
+        with self._lock:
+            self._max = max(1, int(max_concurrent))
+        self._pump()
+
     def active_count(self) -> int:
         with self._lock:
             return self._active_total

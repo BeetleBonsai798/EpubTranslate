@@ -20,10 +20,11 @@ class ReaderView(QWidget):
         self.controller = controller
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(8, 8, 8, 0)
         root.setSpacing(12)
 
         bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.addWidget(QLabel("Chapter:"))
         self.chapter_combo = QComboBox()
         for ch in book.chapters:

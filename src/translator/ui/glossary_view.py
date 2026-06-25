@@ -3,6 +3,7 @@
 import json
 import logging
 
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QHBoxLayout, QMessageBox, QPlainTextEdit, QPushButton, QTabWidget,
     QVBoxLayout, QWidget,
@@ -21,7 +22,7 @@ class GlossaryView(QWidget):
         self._editors = {}
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
+        root.setContentsMargins(24, 24, 24, 24)
         root.setSpacing(12)
 
         self.tabs = QTabWidget()
@@ -29,6 +30,7 @@ class GlossaryView(QWidget):
             page = QWidget()
             layout = QVBoxLayout(page)
             editor = QPlainTextEdit()
+            editor.setFont(QFont("Consolas", 10))
             self._editors[kind] = editor
             layout.addWidget(editor, 1)
             save = QPushButton(f"Save {kind}")

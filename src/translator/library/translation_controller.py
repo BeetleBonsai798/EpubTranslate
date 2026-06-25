@@ -76,9 +76,30 @@ class TranslationController(QObject):
     def is_translating(self, book_id: str) -> bool:
         return self._scheduler.book_active_count(book_id) > 0
 
+    def set_max_concurrent(self, max_concurrent: int) -> None:
+        """Apply a new global concurrency cap without restarting the app."""
+        self._scheduler.set_max_concurrent(max_concurrent)
+
     def invalidate_book(self, book_id: str) -> None:
         """Drop the cached service so the next translation picks up new overrides."""
         self._services.pop(book_id, None)
+
+    def invalidate_all(self) -> None:
+        """Drop every cached service so the next translation of any book picks up
+        new global settings (model, temperature, top_p, etc.)."""
+        self._services.clear()
+
+    def clear_translation(self, book_id: str) -> None:
+        """Stop any in-flight work, delete translated files + context, reset state."""
+        self.stop_book(book_id)
+        self._app.clear_translation(book_id)
+        self.invalidate_book(book_id)
+
+    def clear_chapters(self, book_id: str, numbers) -> None:
+        """Delete the translation for specific chapters and reset them to 'new'."""
+        self._app.delete_chapter_translations(book_id, numbers)
+        for n in numbers:
+            self._emit_status(book_id, n, "new", "")
 
     def stop_book(self, book_id: str) -> None:
         for n in self._scheduler.cancel_book(book_id):

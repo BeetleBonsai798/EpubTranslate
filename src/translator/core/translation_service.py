@@ -63,7 +63,15 @@ class TranslationService:
             "endpoint_config": self.endpoint_config,
             "retries_per_provider": r.get("retries_per_provider", 1),
             "toc_map": self._source.toc_map,
+            "previous_toc_count": r.get("previous_toc_count", 10),
             "json_output_mode": r.get("json_output_mode", "off"),
+            "log_requests": r.get("log_requests", False),
+            "reasoning_config": {
+                "enabled": r.get("reasoning_enabled", False),
+                "effort": r.get("reasoning_effort", "medium"),
+                "max_tokens": r.get("reasoning_max_tokens", 0),
+                "exclude": r.get("reasoning_exclude", False),
+            },
             "embedding_config": {
                 "enabled": r.get("context_filter_enabled", False),
                 "filter_characters": r.get("context_filter_characters", False),

@@ -15,6 +15,16 @@ from .paths import LibraryPaths, default_library_root
 logger = logging.getLogger(__name__)
 
 
+class DuplicateBookError(Exception):
+    """Raised when importing a book that already exists in the library."""
+
+    def __init__(self, existing_book: Book):
+        self.book = existing_book
+        super().__init__(
+            f'"{existing_book.metadata.title}" is already in the library'
+        )
+
+
 class BookManager:
     """Owns the managed library folder and SQLite catalog."""
 
@@ -30,10 +40,19 @@ class BookManager:
 
     def import_book(self, epub_path: str) -> Book:
         imported = import_epub(epub_path)
+        source_stem = os.path.splitext(os.path.basename(epub_path))[0]
+
+        existing = self._db.find_by_title(imported.metadata.title)
+        if existing:
+            book = existing[0]
+            if not book.source_filename:
+                self._db.update_source_filename(book.id, source_stem)
+                book.source_filename = source_stem
+            raise DuplicateBookError(book)
+
         book_id = self._id_factory()
         book_dir = self.paths.ensure_book_dir(book_id)
 
-        # Copy the source EPUB into the managed folder (originals untouched).
         shutil.copyfile(epub_path, str(self.paths.original_epub(book_id)))
 
         cover_filename = ""
@@ -49,6 +68,7 @@ class BookManager:
             source_language=imported.metadata.language,
             import_timestamp=datetime.now().isoformat(timespec="seconds"),
             cover_filename=cover_filename,
+            source_filename=source_stem,
             chapters=imported.chapters,
         )
         self._db.insert_book(book)
@@ -78,6 +98,37 @@ class BookManager:
         self, book_id: str, number: int, status: str, last_error: str = ""
     ) -> None:
         self._db.set_chapter_status(book_id, number, status, last_error)
+
+    def clear_translation(self, book_id: str) -> None:
+        """Delete translated XHTML + context data; reset chapters to 'new'.
+
+        The original EPUB, cover, metadata and settings overrides are kept.
+        """
+        for folder in (self.paths.xhtml_dir(book_id), self.paths.context_dir(book_id)):
+            if folder.exists():
+                try:
+                    shutil.rmtree(str(folder))
+                except OSError as e:
+                    logger.error("Failed to remove %s: %s", folder, e, exc_info=True)
+                    raise
+        self._db.reset_chapter_statuses(book_id)
+
+    def delete_chapter_translations(self, book_id: str, numbers) -> None:
+        """Delete the translated XHTML for specific chapters; reset them to 'new'.
+
+        Book-wide context (glossary) is left untouched — it is cumulative and
+        not attributable to a single chapter.
+        """
+        xhtml_dir = self.paths.xhtml_dir(book_id)
+        for number in numbers:
+            xhtml_file = xhtml_dir / f"{number}.xhtml"
+            if xhtml_file.exists():
+                try:
+                    xhtml_file.unlink()
+                except OSError as e:
+                    logger.error("Failed to remove %s: %s", xhtml_file, e, exc_info=True)
+                    raise
+            self._db.set_chapter_status(book_id, number, "new", "")
 
     def delete_book(self, book_id: str) -> None:
         self._db.delete_book(book_id)

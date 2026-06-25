@@ -1,9 +1,10 @@
 import itertools
 
 import ebooklib
+import pytest
 from ebooklib import epub
 
-from src.translator.library.book_manager import BookManager
+from src.translator.library.book_manager import BookManager, DuplicateBookError
 
 
 def build_epub(path):
@@ -45,6 +46,7 @@ def test_import_book_persists_and_copies_files(tmp_path):
 
     assert book.id == "book0"
     assert book.metadata.title == "テスト本"
+    assert book.source_filename == "src"
     assert len(book.chapters) >= 2
 
     # Original EPUB copied into the managed folder.
@@ -59,12 +61,28 @@ def test_import_book_persists_and_copies_files(tmp_path):
     mgr.close()
 
 
-def test_list_books(tmp_path):
+def test_duplicate_import_raises(tmp_path):
     src = build_epub(tmp_path / "src.epub")
     mgr = make_manager(tmp_path)
     mgr.import_book(src)
-    mgr.import_book(src)
-    assert len(mgr.list_books()) == 2
+    with pytest.raises(DuplicateBookError) as exc_info:
+        mgr.import_book(src)
+    assert exc_info.value.book.id == "book0"
+    assert len(mgr.list_books()) == 1
+    mgr.close()
+
+
+def test_duplicate_import_backfills_source_filename(tmp_path):
+    src = build_epub(tmp_path / "src.epub")
+    mgr = make_manager(tmp_path)
+    book = mgr.import_book(src)
+    # Simulate a pre-migration book with no source_filename.
+    mgr._db.update_source_filename(book.id, "")
+    with pytest.raises(DuplicateBookError) as exc_info:
+        mgr.import_book(src)
+    assert exc_info.value.book.source_filename == "src"
+    reloaded = mgr.get_book(book.id)
+    assert reloaded.source_filename == "src"
     mgr.close()
 
 
