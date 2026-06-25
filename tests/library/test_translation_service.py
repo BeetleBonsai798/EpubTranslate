@@ -36,7 +36,7 @@ def make_service(tmp_path, overrides=None):
     global_config = {
         "model": "deepseek/x", "temperature": 0.9, "max_tokens": 12000,
         "chunk_tokens": 7000, "frequency_penalty": 0.0, "top_p": 0.95, "top_k": 0,
-        "context_mode": True, "notes_mode": False, "json_output_mode": "off",
+        "context_mode": True, "notes_mode": False,
         "send_previous": False, "previous_chapters": 1, "send_previous_chunks": False,
         "timeout": 60.0, "retries_per_provider": 2,
     }

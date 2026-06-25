@@ -12,7 +12,6 @@ DEFAULT_OVERRIDABLE_KEYS = (
     "frequency_penalty",
     "top_p",
     "top_k",
-    "json_output_mode",
 )
 
 

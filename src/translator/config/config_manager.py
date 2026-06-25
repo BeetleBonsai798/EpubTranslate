@@ -48,7 +48,6 @@ class ConfigManager:
             "reasoning_effort": "medium",
             "reasoning_max_tokens": 0,
             "reasoning_exclude": False,
-            "json_output_mode": "off",
             "log_requests": True,
             "context_filter_enabled": False,
             "context_filter_characters": False,

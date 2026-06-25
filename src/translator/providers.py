@@ -22,14 +22,12 @@ class BaseProvider:
     can_fetch_models = False
     can_fetch_providers = False
     has_reasoning = False
-    has_json_schema = False
     has_configurable_url = False
 
     default_models = []
     default_model = ""
 
     def prepare_request(self, request_params, reasoning_config,
-                        json_output_mode, json_schema=None,
                         current_provider=None, top_k=0):
         """Apply provider-specific settings to the API request.
 
@@ -40,11 +38,6 @@ class BaseProvider:
 
         if top_k > 0:
             extra_body['top_k'] = top_k
-
-        if json_output_mode == 'json_object':
-            request_params['response_format'] = {'type': 'json_object'}
-        elif json_output_mode == 'json_schema':
-            request_params['response_format'] = {'type': 'json_object'}
 
         return extra_body, extra_headers
 
@@ -68,7 +61,6 @@ class OpenRouterProvider(BaseProvider):
     can_fetch_models = True
     can_fetch_providers = True
     has_reasoning = True
-    has_json_schema = True
 
     default_model = "deepseek/deepseek-v3.2-exp"
     default_provider_order = [
@@ -76,11 +68,9 @@ class OpenRouterProvider(BaseProvider):
     ]
 
     def prepare_request(self, request_params, reasoning_config,
-                        json_output_mode, json_schema=None,
                         current_provider=None, top_k=0):
         extra_body, extra_headers = super().prepare_request(
-            request_params, reasoning_config, json_output_mode,
-            json_schema, current_provider, top_k,
+            request_params, reasoning_config, current_provider, top_k,
         )
 
         extra_headers.update({
@@ -107,12 +97,6 @@ class OpenRouterProvider(BaseProvider):
             # OpenRouter has no separate "disable" flag and many models default
             # reasoning on, so explicitly request effort "none" to turn it off.
             extra_body['reasoning'] = {'effort': 'none'}
-
-        if json_output_mode == 'json_schema' and json_schema:
-            request_params['response_format'] = {
-                'type': 'json_schema',
-                'json_schema': json_schema,
-            }
 
         return extra_body, extra_headers
 
@@ -144,11 +128,9 @@ class DeepSeekProvider(BaseProvider):
     default_model = "deepseek-v4-pro"
 
     def prepare_request(self, request_params, reasoning_config,
-                        json_output_mode, json_schema=None,
                         current_provider=None, top_k=0):
         extra_body, extra_headers = super().prepare_request(
-            request_params, reasoning_config, json_output_mode,
-            json_schema, current_provider, top_k,
+            request_params, reasoning_config, current_provider, top_k,
         )
 
         if reasoning_config.get('enabled'):
@@ -179,11 +161,9 @@ class MimoProvider(BaseProvider):
     default_model = "mimo-v2.5-pro"
 
     def prepare_request(self, request_params, reasoning_config,
-                        json_output_mode, json_schema=None,
                         current_provider=None, top_k=0):
         extra_body, extra_headers = super().prepare_request(
-            request_params, reasoning_config, json_output_mode,
-            json_schema, current_provider, top_k,
+            request_params, reasoning_config, current_provider, top_k,
         )
 
         if reasoning_config.get('enabled'):

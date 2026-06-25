@@ -64,7 +64,6 @@ class TranslationService:
             "retries_per_provider": r.get("retries_per_provider", 1),
             "toc_map": self._source.toc_map,
             "previous_toc_count": r.get("previous_toc_count", 10),
-            "json_output_mode": r.get("json_output_mode", "off"),
             "log_requests": r.get("log_requests", False),
             "reasoning_config": {
                 "enabled": r.get("reasoning_enabled", False),

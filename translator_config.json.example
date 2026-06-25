@@ -34,7 +34,6 @@
   "reasoning_effort": "medium",
   "reasoning_max_tokens": 0,
   "reasoning_exclude": false,
-  "json_output_mode": "off",
   "window_geometry": {
     "x": 100,
     "y": 100,

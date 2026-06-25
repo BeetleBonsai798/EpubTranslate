@@ -121,10 +121,6 @@ class SettingsView(QWidget):
         form.addRow("Max concurrent", self.max_concurrent)
         self.previous_toc_count = QLineEdit(str(cfg.get("previous_toc_count", 10)))
         form.addRow("Previous TOC entries", self.previous_toc_count)
-        self.json_output_mode = QComboBox()
-        self.json_output_mode.addItems(["off", "json_object", "json_schema"])
-        self._select_combo(self.json_output_mode, cfg.get("json_output_mode", "off"))
-        form.addRow("JSON output mode", self.json_output_mode)
 
         # ── Reasoning ─────────────────────────────────────────
         form.addRow(_section_sep())
@@ -316,7 +312,6 @@ class SettingsView(QWidget):
         self.retries.setText(str(d["retries_per_provider"]))
         self.max_concurrent.setText(str(d["max_concurrent_chapters"]))
         self.previous_toc_count.setText(str(d["previous_toc_count"]))
-        self._select_combo(self.json_output_mode, d["json_output_mode"])
         self.reasoning_enabled.setChecked(d["reasoning_enabled"])
         self._select_combo(self.reasoning_effort, d["reasoning_effort"])
         self.reasoning_max_tokens.setText(str(d["reasoning_max_tokens"]))
@@ -352,7 +347,6 @@ class SettingsView(QWidget):
         cfg["retries_per_provider"] = _to_number(self.retries.text(), cfg.get("retries_per_provider", 2))
         cfg["max_concurrent_chapters"] = _to_number(self.max_concurrent.text(), cfg.get("max_concurrent_chapters", 4))
         cfg["previous_toc_count"] = _to_number(self.previous_toc_count.text(), cfg.get("previous_toc_count", 10))
-        cfg["json_output_mode"] = self.json_output_mode.currentText()
         cfg["reasoning_enabled"] = self.reasoning_enabled.isChecked()
         cfg["reasoning_effort"] = self.reasoning_effort.currentText()
         cfg["reasoning_max_tokens"] = _to_number(self.reasoning_max_tokens.text(), cfg.get("reasoning_max_tokens", 0))

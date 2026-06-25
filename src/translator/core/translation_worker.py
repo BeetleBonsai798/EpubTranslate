@@ -23,7 +23,6 @@ from .prompts import (
     NOTES_REMINDER,
     BASE_INSTRUCTION,
     ENDING_INSTRUCTION,
-    TRANSLATION_INSTRUCTION,
     TOC_INSTRUCTION
 )
 from ..utils.token_counter import num_tokens_from_string, split_chapter
@@ -52,8 +51,7 @@ class TranslationWorker(QObject):
                  providers_list=None, api_key="", epub_book=None, endpoint_config=None,
                  retries_per_provider=1, embedding_config=None,
                  toc_map=None, previous_toc_count=10,
-                 reasoning_config=None, json_output_mode='off',
-                 log_requests=False):
+                 reasoning_config=None, log_requests=False):
         super().__init__()
         self.output_folder = output_folder
 
@@ -82,14 +80,13 @@ class TranslationWorker(QObject):
         self.timeout = timeout
         self.retries_per_provider = retries_per_provider
 
-        # Reasoning + JSON-output configuration
+        # Reasoning configuration
         self.reasoning_config = reasoning_config or {
             'enabled': False,
             'effort': 'medium',
             'max_tokens': 0,
             'exclude': False,
         }
-        self.json_output_mode = json_output_mode
         self.log_requests = log_requests
 
         # Endpoint configuration
@@ -589,9 +586,6 @@ class TranslationWorker(QObject):
             <metadata>
             {"named_persons": [...], ...}
             </metadata>
-
-        Falls back to legacy JSON-only parsing for backwards compatibility
-        with cached/resumed responses.
         """
         result = {}
 
@@ -615,9 +609,9 @@ class TranslationWorker(QObject):
                 meta_text = meta_text.strip()
                 metadata = json.loads(meta_text)
                 # The <english_translation> tag is authoritative for the
-                # translated text. Models sometimes echo a stray "translation"
-                # key in the metadata JSON (usually empty); never let it clobber
-                # the translation already extracted from the tag.
+                # translated text. If a model ever echoes a stray "translation"
+                # key in the metadata JSON, never let it clobber the translation
+                # already extracted from the tag.
                 if 'translation' in result:
                     metadata.pop('translation', None)
                 result.update(metadata)
@@ -625,28 +619,6 @@ class TranslationWorker(QObject):
                 self.update_progress.emit(
                     f"\nMetadata JSON Parse Error: {str(e)}\n", self.worker_id, "red"
                 )
-
-        # Fallback: legacy full-JSON response (no XML tags)
-        if 'translation' not in result:
-            try:
-                json_blocks = re.findall(
-                    r'```(?:json)?\s*(\{.*?\})\s*```', response_text, re.DOTALL
-                )
-                if json_blocks:
-                    legacy = json.loads(json_blocks[-1])
-                    if 'translation' in legacy:
-                        return legacy
-
-                json_match = re.search(r'(\{.*\})', response_text, re.DOTALL)
-                if json_match:
-                    legacy = json.loads(json_match.group(1))
-                    if 'translation' in legacy:
-                        return legacy
-            except json.JSONDecodeError as e:
-                self.update_progress.emit(
-                    f"\nJSON Parse Error: {str(e)}\n", self.worker_id, "red"
-                )
-            return None
 
         return result if 'translation' in result else None
 
@@ -828,12 +800,7 @@ class TranslationWorker(QObject):
             if notes_prompt:
                 bundled_context_parts.append(notes_prompt.rstrip())
 
-        # Format previous assistant turns to match the active output mode
-        use_json_prev = self.json_output_mode in ('json_schema', 'json_object')
-
         def _format_prev_translation(text):
-            if use_json_prev:
-                return json.dumps({"translation": text}, ensure_ascii=False)
             return f"<english_translation>\n{text}\n</english_translation>"
 
         # Add previous chapters context
@@ -1020,24 +987,12 @@ class TranslationWorker(QObject):
         return metadata_schema
 
     def _build_format_instruction(self, has_toc=False):
-        """Build the response-format instruction for the active output mode.
+        """Build the response-format instruction.
 
-        Three variants: JSON (json_object/json_schema), XML-with-metadata, and
-        plain XML (no context/notes/toc).
+        Two variants: XML-with-metadata, and plain XML (no context/notes/toc).
         """
         metadata_schema = self._build_metadata_schema(has_toc)
         has_metadata = self.context_mode or self.notes_mode or has_toc
-        use_json_format = self.json_output_mode in ('json_schema', 'json_object')
-
-        if use_json_format:
-            full_schema = dict(metadata_schema)
-            full_schema["translation"] = "the_translated_text_here"
-            return (
-                "<response_format>\n"
-                "Respond with a valid JSON object matching this schema (UTF-8):\n"
-                f"```json\n{json.dumps(full_schema, indent=2, ensure_ascii=False)}\n```\n"
-                "</response_format>"
-            )
 
         if has_metadata:
             return (
@@ -1065,14 +1020,9 @@ class TranslationWorker(QObject):
         """
         parts = [SYSTEM_PROMPT, BASE_INSTRUCTION]
 
-        # In JSON mode `translation` is a real JSON key alongside the metadata
-        # fields, so it belongs in the numbered field list. In the XML modes the
-        # translation goes in the <english_translation> tag (described by
-        # <response_format>), so listing it as a numbered metadata-peer field
-        # only invites the model to also emit a stray "translation" JSON key.
-        use_json_format = self.json_output_mode in ('json_schema', 'json_object')
-
-        # Output fields, numbered in the order the model should produce them
+        # Metadata output fields, numbered in the order the model should produce
+        # them. The translation itself goes in the <english_translation> tag
+        # (described by <response_format>), never as a numbered JSON-peer field.
         field_parts = []
         n = 1
         if self.context_mode:
@@ -1081,8 +1031,6 @@ class TranslationWorker(QObject):
             field_parts.append(TERMS_INSTRUCTION.format(number=n)); n += 1
         if self.notes_mode:
             field_parts.append(NOTES_DETAILED_INSTRUCTION.format(number=n)); n += 1
-        if use_json_format:
-            field_parts.append(TRANSLATION_INSTRUCTION.format(number=n)); n += 1
         if has_toc:
             field_parts.append(TOC_INSTRUCTION.format(number=n)); n += 1
 
@@ -1101,113 +1049,6 @@ class TranslationWorker(QObject):
 
         return "\n\n".join(parts)
 
-    def _build_json_schema(self, has_toc=False):
-        """Build a JSON schema for OpenRouter structured outputs (strict mode).
-
-        Mirrors the field set in _build_metadata_schema so the model returns the
-        same shape we already parse downstream. Strict mode requires every property to
-        appear in `required` and `additionalProperties: false` everywhere.
-        """
-        properties = {}
-        required = []
-
-        if self.context_mode:
-            properties["named_persons"] = {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "original": {"type": "string"},
-                        "first_name": {"type": "string"},
-                        "middle_names": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                        },
-                        "last_name": {"type": "string"},
-                        "gender": {"type": "string", "enum": ["male", "female", "not_clear"]},
-                    },
-                    "required": ["original", "first_name", "middle_names", "last_name", "gender"],
-                    "additionalProperties": False,
-                },
-            }
-            properties["places"] = {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "original": {"type": "string"},
-                        "translated": {"type": "string"},
-                    },
-                    "required": ["original", "translated"],
-                    "additionalProperties": False,
-                },
-            }
-            properties["terms"] = {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "original": {"type": "string"},
-                        "translated": {"type": "string"},
-                        "category": {
-                            "type": "string",
-                            "enum": [
-                                "spell", "weapon", "skill", "technique",
-                                "ability", "item", "artifact", "race", "other",
-                            ],
-                        },
-                    },
-                    "required": ["original", "translated", "category"],
-                    "additionalProperties": False,
-                },
-            }
-            required.extend(["named_persons", "places", "terms"])
-
-        if self.notes_mode:
-            properties["notes"] = {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": ["add", "update", "delete"]},
-                        "key": {"type": "string"},
-                        "note": {"type": "string"},
-                    },
-                    "required": ["action", "key", "note"],
-                    "additionalProperties": False,
-                },
-            }
-            required.append("notes")
-
-        properties["translation"] = {"type": "string"}
-        required.append("translation")
-
-        if has_toc:
-            properties["toc_entries"] = {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "original": {"type": "string"},
-                        "translated": {"type": "string"},
-                    },
-                    "required": ["original", "translated"],
-                    "additionalProperties": False,
-                },
-            }
-            required.append("toc_entries")
-
-        return {
-            "name": "translation_response",
-            "strict": True,
-            "schema": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": False,
-            },
-        }
-
     def _attempt_translation(self, base_messages, toc_entries=None, source_chunk=None):
         """Attempt translation with provider fallback and per-provider retries.
 
@@ -1218,7 +1059,6 @@ class TranslationWorker(QObject):
         in the translation are checked against the source: translated/mangled
         blocks are repaired in place, dropped blocks invalidate the response.
         """
-        has_toc = bool(toc_entries)
         endpoint_type = self.endpoint_config.get('endpoint_type', 'openrouter')
         provider_obj = PROVIDERS.get(endpoint_type, PROVIDERS['openrouter'])
         provider_list = provider_obj.get_provider_list(self.providers)
@@ -1264,14 +1104,8 @@ class TranslationWorker(QObject):
                         'top_p': self.top_p,
                     }
 
-                    json_schema = (
-                        self._build_json_schema(has_toc=has_toc)
-                        if self.json_output_mode == 'json_schema' else None
-                    )
-
                     extra_body, extra_headers = provider_obj.prepare_request(
                         request_params, self.reasoning_config,
-                        self.json_output_mode, json_schema=json_schema,
                         current_provider=current_provider, top_k=self.top_k,
                     )
 
