@@ -51,7 +51,9 @@ class EpubExporter:
             self.book.add_metadata("DC", "subject", tag)
         if metadata.publisher:
             self.book.add_metadata("DC", "publisher", metadata.publisher)
-        self.book.set_language(metadata.language or "en")
+        # Output is always an English translation; metadata.language holds the
+        # source language (e.g. "ja"), so never carry it into the built EPUB.
+        self.book.set_language("en")
 
     def apply_cover(self, cover_path: str) -> None:
         if not cover_path or not os.path.exists(cover_path):

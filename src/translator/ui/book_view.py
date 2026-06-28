@@ -4,8 +4,8 @@ import logging
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTabWidget,
-    QVBoxLayout, QWidget,
+    QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .chapters_view import ChaptersView
@@ -55,6 +55,10 @@ class BookView(QWidget):
         clear_btn.setObjectName("Danger")
         clear_btn.clicked.connect(self._clear_translation)
         header.addWidget(clear_btn)
+        import_btn = QPushButton("Import translation data")
+        import_btn.setObjectName("Ghost")
+        import_btn.clicked.connect(self._import_translation_data)
+        header.addWidget(import_btn)
         export_btn = QPushButton("Export EPUB")
         export_btn.clicked.connect(lambda: self.export_requested.emit(self.book.id))
         header.addWidget(export_btn)
@@ -99,6 +103,25 @@ class BookView(QWidget):
         )
         if confirm == QMessageBox.Yes:
             self.clear_requested.emit(self.book.id)
+
+    def _import_translation_data(self):
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select folder with xhtml/ and context/ directories")
+        if not folder:
+            return
+        try:
+            marked = self.controller.import_translation_data(self.book.id, folder)
+            for ch in self.book.chapters:
+                xhtml_path = self.controller.book_manager.paths.xhtml_dir(
+                    self.book.id) / f"{ch.number}.xhtml"
+                if xhtml_path.exists():
+                    self.chapters_view.set_status(ch.number, "done")
+            QMessageBox.information(
+                self, "Import complete",
+                f"Imported translation data. {marked} chapter(s) marked as done.")
+        except Exception as e:
+            logger.error("Import translation data failed: %s", e, exc_info=True)
+            QMessageBox.critical(self, "Import failed", str(e))
 
     def _delete_chapter_translations(self, numbers):
         if not numbers:

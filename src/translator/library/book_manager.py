@@ -130,6 +130,35 @@ class BookManager:
                     raise
             self._db.set_chapter_status(book_id, number, "new", "")
 
+    def import_translation_data(self, book_id: str, source_folder: str) -> int:
+        """Copy xhtml/ and context/ from *source_folder* into the book's library dir.
+
+        Returns the number of chapters marked as done.
+        """
+        from pathlib import Path
+        src = Path(source_folder)
+        marked = 0
+
+        for dir_name, dest_dir in [
+            ("xhtml", self.paths.xhtml_dir(book_id)),
+            ("context", self.paths.context_dir(book_id)),
+        ]:
+            src_dir = src / dir_name
+            if not src_dir.exists():
+                continue
+            if dest_dir.exists():
+                shutil.rmtree(str(dest_dir))
+            shutil.copytree(str(src_dir), str(dest_dir))
+
+        xhtml_dir = self.paths.xhtml_dir(book_id)
+        if xhtml_dir.exists():
+            for f in xhtml_dir.iterdir():
+                if f.suffix == ".xhtml" and f.stem.isdigit():
+                    self._db.set_chapter_status(book_id, int(f.stem), "done", "")
+                    marked += 1
+
+        return marked
+
     def delete_book(self, book_id: str) -> None:
         self._db.delete_book(book_id)
         book_dir = self.paths.book_dir(book_id)

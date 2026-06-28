@@ -82,6 +82,10 @@ class AppController:
         """Delete translated XHTML for specific chapters; reset them to 'new'."""
         self.book_manager.delete_chapter_translations(book_id, numbers)
 
+    def import_translation_data(self, book_id: str, source_folder: str) -> int:
+        """Import xhtml/ and context/ from an exported subfolder."""
+        return self.book_manager.import_translation_data(book_id, source_folder)
+
     def update_settings_overrides(self, book_id: str, overrides: Dict[str, Any]) -> None:
         self.book_manager.update_settings_overrides(book_id, overrides)
 
@@ -151,7 +155,7 @@ class AppController:
             folder_name = safe_filename(book.source_filename if book and book.source_filename else name)
             base = base / f"{folder_name}_translated"
         base.mkdir(parents=True, exist_ok=True)
-        out_path = base / f"{name}.epub"
+        out_path = base / f"{name}_translated.epub"
         self.export_book(book_id, str(out_path))
         if subfolder:
             import shutil
