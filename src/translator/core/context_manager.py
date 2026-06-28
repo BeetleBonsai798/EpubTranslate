@@ -527,7 +527,7 @@ class ContextManager:
             for orig, data in self.characters.items()
         ]
         char_string = "\n".join(char_list)
-        return f"Existing Character Translations:\n{char_string}\n\n"
+        return f"<existing_character_translations>\n{char_string}\n</existing_character_translations>\n\n"
 
     def get_place_prompt(self) -> str:
         """Generate place context prompt for translation.
@@ -539,7 +539,7 @@ class ContextManager:
             return ""
 
         place_list = "\n".join([f"{orig} : {trans}" for orig, trans in self.places.items()])
-        return f"Existing Place Translations:\n{place_list}\n\n"
+        return f"<existing_place_translations>\n{place_list}\n</existing_place_translations>\n\n"
 
     def get_terms_prompt(self) -> str:
         """Generate specialized terms context prompt for translation.
@@ -555,7 +555,7 @@ class ContextManager:
             for orig, data in self.terms.items()
         ]
         terms_string = "\n".join(terms_list)
-        return f"Existing Specialized Term Translations:\n{terms_string}\n\n"
+        return f"<existing_term_translations>\n{terms_string}\n</existing_term_translations>\n\n"
 
     def get_notes_prompt(self) -> str:
         """Generate translation notes prompt.
@@ -567,7 +567,7 @@ class ContextManager:
             return ""
 
         notes_list = "\n".join([f"{key} = {note}" for key, note in self.notes.items()])
-        return f"Important Translation Notes:\n{notes_list}\n\n"
+        return f"<existing_translation_notes>\n{notes_list}\n</existing_translation_notes>\n\n"
 
     def set_context_filter(
         self,
@@ -633,12 +633,12 @@ class ContextManager:
                 f"{orig} : {format_character_name(data)} : {data.get('gender', 'not_clear')}"
                 for orig, data in relevant_chars.items()
             ]
-            char_prompt = f"Existing Character Translations:\n" + "\n".join(char_list) + "\n\n"
+            char_prompt = "<existing_character_translations>\n" + "\n".join(char_list) + "\n</existing_character_translations>\n\n"
 
         place_prompt = ""
         if relevant_places:
             place_list = "\n".join([f"{orig} : {trans}" for orig, trans in relevant_places.items()])
-            place_prompt = f"Existing Place Translations:\n{place_list}\n\n"
+            place_prompt = f"<existing_place_translations>\n{place_list}\n</existing_place_translations>\n\n"
 
         terms_prompt = ""
         if relevant_terms:
@@ -646,6 +646,6 @@ class ContextManager:
                 f"{orig} : {data['translated']} : {data['category']}"
                 for orig, data in relevant_terms.items()
             ]
-            terms_prompt = f"Existing Specialized Term Translations:\n" + "\n".join(terms_list) + "\n\n"
+            terms_prompt = "<existing_term_translations>\n" + "\n".join(terms_list) + "\n</existing_term_translations>\n\n"
 
         return (char_prompt, place_prompt, terms_prompt, match_details)

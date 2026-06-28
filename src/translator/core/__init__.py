@@ -2,12 +2,15 @@
 
 from .context_filter import ContextFilter
 from .context_manager import ContextManager
-from .prompts import SYSTEM_PROMPT
+from .prompts import ROLE, ENCODING, STYLE, STRUCTURAL_PRESERVATION
 from .translation_worker import TranslationWorker
 
 __all__ = [
     'ContextFilter',
     'ContextManager',
-    'SYSTEM_PROMPT',
+    'ROLE',
+    'ENCODING',
+    'STYLE',
+    'STRUCTURAL_PRESERVATION',
     'TranslationWorker',
 ]

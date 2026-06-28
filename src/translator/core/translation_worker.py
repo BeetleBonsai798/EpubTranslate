@@ -14,7 +14,10 @@ from ..providers import PROVIDERS
 from .context_manager import ContextManager
 from .context_filter import ContextFilter
 from .prompts import (
-    SYSTEM_PROMPT,
+    ROLE,
+    ENCODING,
+    STYLE,
+    STRUCTURAL_PRESERVATION,
     CHARACTER_INSTRUCTION,
     PLACES_INSTRUCTION,
     TERMS_INSTRUCTION,
@@ -383,7 +386,7 @@ class TranslationWorker(QObject):
 
         chunks = split_chapter(chapter_markdown, max_tokens=self.max_tokens_per_chunk)
         total_chunks = len(chunks)
-        translated_chunks = []
+        english_translation_chunks = []
         all_chunks_successful = True
 
         self.status_updated.emit(self.worker_id, chapter_number, 0, total_chunks)
@@ -405,23 +408,23 @@ class TranslationWorker(QObject):
                 "black"
             )
 
-            translated_chunk = self.translate_chunk(chunk, current_chapter_chunks, current_chapter_translations,
+            english_translation_chunk = self.translate_chunk(chunk, current_chapter_chunks, current_chapter_translations,
                                                     chapter_number=chapter_number, chunk_index=i)
 
-            if translated_chunk is None:
+            if english_translation_chunk is None:
                 all_chunks_successful = False
                 break
 
-            translated_chunks.append(translated_chunk)
+            english_translation_chunks.append(english_translation_chunk)
 
             if self.send_previous_chunks:
                 current_chapter_chunks.append(chunk)
-                current_chapter_translations.append(translated_chunk)
+                current_chapter_translations.append(english_translation_chunk)
 
-        if all_chunks_successful and self._is_running and len(translated_chunks) == len(chunks):
+        if all_chunks_successful and self._is_running and len(english_translation_chunks) == len(chunks):
             self.status_updated.emit(self.worker_id, chapter_number, total_chunks, total_chunks)
 
-            self.create_xhtml_chapter(chapter_number, translated_chunks, chapter)
+            self.create_xhtml_chapter(chapter_number, english_translation_chunks, chapter)
 
             # Save TOC translations to disk if any were collected
             if chapter_number in self.toc_translations:
@@ -501,11 +504,11 @@ class TranslationWorker(QObject):
         text = re.sub(r'<(/?)(\w+)([^>]*)>', replace_tag, text)
         return text
 
-    def create_xhtml_chapter(self, chapter_number, translated_chunks, original_xhtml):
+    def create_xhtml_chapter(self, chapter_number, english_translation_chunks, original_xhtml):
         """Create XHTML file from translated markdown."""
         try:
             # Combine all translated chunks
-            full_translation = '\n\n'.join(translated_chunks)
+            full_translation = '\n\n'.join(english_translation_chunks)
 
             # Preserve multiple consecutive blank lines
             full_translation = self._preserve_blank_lines(full_translation)
@@ -580,18 +583,18 @@ class TranslationWorker(QObject):
         """Extract translation and metadata from the XML-tagged response.
 
         Expected format:
-            <english_translation>
+            <english_language_chunk>
             ...translated markdown...
-            </english_translation>
+            </english_language_chunk>
             <metadata>
             {"named_persons": [...], ...}
             </metadata>
         """
         result = {}
 
-        # Extract <english_translation> block
+        # Extract <english_language_chunk> block
         trans_match = re.search(
-            r'<english_translation>(.*?)</english_translation>', response_text, re.DOTALL
+            r'<english_language_chunk>(.*?)</english_language_chunk>', response_text, re.DOTALL
         )
         if trans_match:
             result['translation'] = trans_match.group(1).strip()
@@ -608,7 +611,7 @@ class TranslationWorker(QObject):
                 meta_text = re.sub(r'^```\s*$', '', meta_text, flags=re.MULTILINE)
                 meta_text = meta_text.strip()
                 metadata = json.loads(meta_text)
-                # The <english_translation> tag is authoritative for the
+                # The <english_language_chunk> tag is authoritative for the
                 # translated text. If a model ever echoes a stray "translation"
                 # key in the metadata JSON, never let it clobber the translation
                 # already extracted from the tag.
@@ -626,6 +629,25 @@ class TranslationWorker(QObject):
     # survive translation byte-for-byte. Requires # or . right after { to avoid
     # matching literal braces in prose.
     _ATTR_BLOCK_RE = re.compile(r'\{[#.][^{}\n]*\}')
+
+    # Inline class-only spans like [Contents]{.gfont1} or [text]{.em-sesame}:
+    # bracketed text immediately followed by a class attribute block (no #id
+    # anchor). These wrap translatable content and the cosmetic wrapper may be
+    # kept or dropped by the model without harm, so they must be excluded from the
+    # attribute-block tally. (.tcy spans are unwrapped upstream in translate_chunk
+    # and never reach here.) They are NOT navigation anchors. Link/header blocks
+    # (preceded by ")" not "]") and inline #id spans are intentionally left in to
+    # stay enforced. The content class excludes "[" so that in a nested span
+    # ([..[..]{.cls}]{.line-break-loose1}) the INNER span matches first;
+    # _mask_inline_spans then iterates to peel the outer one.
+    _INLINE_SPAN_RE = re.compile(r'\[[^\[\]\n]*\]\{\.[^{}\n#]*\}')
+
+    # Tate-chu-yoko inline spans: [text]{.tcy} (optional whitespace in the attr
+    # block). .tcy only rotates short digit/punct runs upright in *vertical*
+    # Japanese layout — invisible in horizontal English output. Unwrapped to bare
+    # inner text before the chunk is sent (see translate_chunk) so the model never
+    # echoes it back or mangles it into literal markdown.
+    _TCY_SPAN_RE = re.compile(r'\[([^\[\]\n]*)\]\{\s*\.tcy\s*\}')
 
     # Pandoc fenced-div lines: ::: {.class} openers and bare ::: closers.
     # An unbalanced pair makes pandoc close the div implicitly at EOF
@@ -700,27 +722,89 @@ class TranslationWorker(QObject):
         repaired = self._DIV_FENCE_RE.sub(lambda m: next(fences_iter), translated_text)
         return repaired, 'repaired'
 
+    def _mask_inline_spans(self, text):
+        """Replace inline class-only spans with brace-free sentinels.
+
+        Returns (masked_text, restore) where restore(t) puts the original span
+        text back. Sentinels contain no braces so they never match
+        _ATTR_BLOCK_RE, keeping cosmetic inline spans out of the anchor tally.
+        """
+        spans: list[str] = []
+
+        def stash(match):
+            spans.append(match.group(0))
+            return f"\x00SPAN{len(spans) - 1}\x00"
+
+        # Iterate so nested spans collapse innermost-first: each pass masks the
+        # spans now exposed, until a pass changes nothing.
+        masked = text
+        while True:
+            new = self._INLINE_SPAN_RE.sub(stash, masked)
+            if new == masked:
+                break
+            masked = new
+
+        def restore(t):
+            # Reverse order: an outer span's stored text holds the inner
+            # sentinel, so expand the outer one before the inner.
+            for i in range(len(spans) - 1, -1, -1):
+                t = t.replace(f"\x00SPAN{i}\x00", spans[i])
+            return t
+
+        return masked, restore
+
     def _repair_attribute_blocks(self, source_chunk, translated_text):
         """Restore pandoc attribute blocks the LLM translated or mangled.
 
-        Returns (text, status) where status is 'ok', 'repaired', or 'invalid'.
-        'invalid' means the block count differs from the source (a block was
-        dropped or invented) so positional repair is unsafe — the caller should
-        treat the response as failed and retry.
+        Returns (text, status) where status is 'ok', 'repaired', 'cosmetic', or
+        'invalid'. Only {#id ...} blocks are navigation anchors; if their count
+        changes the response is 'invalid' (retry). Class-only blocks ({.gaiji}
+        glyph images, {.fit}, etc.) are presentation, not anchors: a count
+        mismatch there is 'cosmetic' (accept with a warning rather than waste
+        the whole translation), and an equal-count content drift is 'repaired'.
+
+        Inline class-only spans ([text]{.cls}, e.g. [text]{.em-sesame}) wrap
+        translatable text and carry no anchor, so the cosmetic wrapper may be
+        dropped in translation and is masked out before counting/repair.
         """
-        source_blocks = self._ATTR_BLOCK_RE.findall(source_chunk)
-        translated_blocks = self._ATTR_BLOCK_RE.findall(translated_text)
+        source_masked, _ = self._mask_inline_spans(source_chunk)
+        translated_masked, restore = self._mask_inline_spans(translated_text)
+
+        source_blocks = self._ATTR_BLOCK_RE.findall(source_masked)
+        translated_blocks = self._ATTR_BLOCK_RE.findall(translated_masked)
 
         if translated_blocks == source_blocks:
             return translated_text, 'ok'
 
-        if len(translated_blocks) != len(source_blocks):
+        # #id anchors must survive verbatim; their count is non-negotiable.
+        source_anchors = [b for b in source_blocks if '#' in b]
+        translated_anchors = [b for b in translated_blocks if '#' in b]
+        if len(source_anchors) != len(translated_anchors):
             return translated_text, 'invalid'
+
+        # No anchor lost/invented, but the full block lists differ in length:
+        # the model dropped or added cosmetic class blocks. Accept as-is.
+        if len(translated_blocks) != len(source_blocks):
+            return translated_text, 'cosmetic'
 
         # Same count, different content: splice the originals back in order
         blocks_iter = iter(source_blocks)
-        repaired = self._ATTR_BLOCK_RE.sub(lambda m: next(blocks_iter), translated_text)
-        return repaired, 'repaired'
+        repaired = self._ATTR_BLOCK_RE.sub(lambda m: next(blocks_iter), translated_masked)
+        return restore(repaired), 'repaired'
+
+    def _strip_tcy_spans(self, text):
+        """Unwrap [text]{.tcy} inline spans to their bare inner text.
+
+        Iterates so a .tcy span nested inside another span collapses too. .tcy is
+        invisible in horizontal English output, so removing the wrapper changes
+        nothing visible while keeping it out of the prompt and the source_chunk
+        used for structural-repair comparison.
+        """
+        while True:
+            new = self._TCY_SPAN_RE.sub(r'\1', text)
+            if new == text:
+                return text
+            text = new
 
     def translate_chunk(self, chunk, current_chapter_chunks, current_chapter_translations,
                         chapter_number=None, chunk_index=1):
@@ -728,6 +812,10 @@ class TranslationWorker(QObject):
         if not self.endpoint_config['api_key']:
             self.update_progress.emit("❌ Error: No API key provided\n", self.worker_id, "red")
             return None
+
+        # Drop tate-chu-yoko (.tcy) spans before any use of the chunk — the model
+        # never sees them and the source_chunk used for repair matches the prompt.
+        chunk = self._strip_tcy_spans(chunk)
 
         # TOC entries are translated inline on the first chunk of a chapter
         toc_entries = None
@@ -741,7 +829,7 @@ class TranslationWorker(QObject):
         ]
 
         # Collect compact context blocks (chars/places/terms/notes/TOC) so they
-        # can be bundled into the same user message as <source_text>, above it.
+        # can be bundled into the same user message as <original_language_chunk>, above it.
         # Only the previous-chapter and previous-chunk turn pairs remain as
         # standalone messages — they need user/assistant role structure.
         bundled_context_parts: list[str] = []
@@ -801,7 +889,7 @@ class TranslationWorker(QObject):
                 bundled_context_parts.append(notes_prompt.rstrip())
 
         def _format_prev_translation(text):
-            return f"<english_translation>\n{text}\n</english_translation>"
+            return f"<english_language_chunk>\n{text}\n</english_language_chunk>"
 
         # Add previous chapters context
         if self.send_previous and self.previous_chapter_pairs:
@@ -832,7 +920,7 @@ class TranslationWorker(QObject):
                     "content": _format_prev_translation(prev_trans)
                 })
 
-        # Bundle TOC context into the chunk message (above source_text)
+        # Bundle TOC context into the chunk message (above original_language_chunk)
         if toc_entries:
             prev_toc = self._get_previous_toc_entries(chapter_number)
             toc_block_parts = []
@@ -855,8 +943,11 @@ class TranslationWorker(QObject):
                 self.worker_id, "blue"
             )
 
-        # Final user message: context blocks (if any) above <source_text>, one turn
-        chunk_message = "\n\n".join(bundled_context_parts + [f"<source_text>\n{chunk}\n</source_text>"])
+        # Final user message: context blocks (if any) above <original_language_chunk>, one turn.
+        chunk_message = "\n\n".join(
+            bundled_context_parts
+            + [f"<original_language_chunk>\n{chunk}\n</original_language_chunk>"]
+        )
         base_messages.append({"role": "user", "content": chunk_message})
 
         # Stream the exact request sent to the model so the source markdown
@@ -1000,28 +1091,36 @@ class TranslationWorker(QObject):
                 "Respond using XML tags in this order:\n"
                 "1. <metadata>...</metadata> containing a JSON object matching this schema:\n"
                 f"```json\n{json.dumps(metadata_schema, indent=2, ensure_ascii=False)}\n```\n"
-                "2. <english_translation>...</english_translation> containing the translated markdown as raw text.\n"
+                "The metadata MUST be valid JSON. Escape every double quote inside a string "
+                "value as \\\" and every backslash as \\\\. Do not wrap titles in extra quotation "
+                "marks: render Japanese 「」 quotes as plain text without surrounding double quotes.\n"
+                "2. <english_language_chunk>...</english_language_chunk> containing the translated markdown as raw text.\n"
                 "</response_format>"
             )
 
         return (
             "<response_format>\n"
             "Respond with the translated text inside "
-            "<english_translation>...</english_translation> as raw markdown.\n"
+            "<english_language_chunk>...</english_language_chunk> as raw markdown.\n"
             "</response_format>"
         )
 
     def build_system_message(self, has_toc=False):
         """Assemble the single system message from its components.
 
-        Order: system prompt, base task, output fields, notes management
-        (if notes), format instruction, notes reminder (if notes), formatting
-        rules. Joined with blank lines.
+        Order: role, format instruction, base task, encoding, style, output
+        fields, notes management + reminder (if notes), structural preservation,
+        formatting rules. Joined with blank lines.
         """
-        parts = [SYSTEM_PROMPT, BASE_INSTRUCTION]
+        parts = [ROLE]
+
+        parts.append(self._build_format_instruction(has_toc))
+        parts.append(BASE_INSTRUCTION)
+        parts.append(ENCODING)
+        parts.append(STYLE)
 
         # Metadata output fields, numbered in the order the model should produce
-        # them. The translation itself goes in the <english_translation> tag
+        # them. The translation itself goes in the <english_language_chunk> tag
         # (described by <response_format>), never as a numbered JSON-peer field.
         field_parts = []
         n = 1
@@ -1039,12 +1138,9 @@ class TranslationWorker(QObject):
 
         if self.notes_mode:
             parts.append(NOTES_MANAGEMENT_INSTRUCTION)
-
-        parts.append(self._build_format_instruction(has_toc))
-
-        if self.notes_mode:
             parts.append(NOTES_REMINDER)
 
+        parts.append(STRUCTURAL_PRESERVATION)
         parts.append(ENDING_INSTRUCTION)
 
         return "\n\n".join(parts)
@@ -1257,6 +1353,12 @@ class TranslationWorker(QObject):
                             self.update_progress.emit(
                                 "\n🔧 Repaired translated/mangled {#id .class} attribute blocks "
                                 "(restored original anchors from source)\n",
+                                self.worker_id, "orange"
+                            )
+                        elif attr_status == 'cosmetic':
+                            self.update_progress.emit(
+                                "\n⚠️ Translation dropped/added cosmetic {.class} blocks "
+                                "(e.g. gaiji glyph images); no #id anchors affected, accepting.\n",
                                 self.worker_id, "orange"
                             )
                         elif attr_status == 'invalid':

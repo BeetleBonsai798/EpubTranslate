@@ -17,7 +17,10 @@ def _load_prompts_config():
 
 _PROMPTS_CONFIG = _load_prompts_config()
 
-SYSTEM_PROMPT = _PROMPTS_CONFIG["system_prompt"]
+ROLE = _PROMPTS_CONFIG["role"]
+ENCODING = _PROMPTS_CONFIG["encoding"]
+STYLE = _PROMPTS_CONFIG["style"]
+STRUCTURAL_PRESERVATION = _PROMPTS_CONFIG["structural_preservation"]
 TOC_SYSTEM_PROMPT = _PROMPTS_CONFIG["toc_system_prompt"]
 CHARACTER_INSTRUCTION = _PROMPTS_CONFIG["character_instruction"]
 PLACES_INSTRUCTION = _PROMPTS_CONFIG["places_instruction"]
