@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from .chapters_view import ChaptersView
+from .debug_view import DebugView
 from .glossary_view import GlossaryView
 from .metadata_editor import MetadataEditor
 from .overrides_dialog import OverridesDialog
@@ -24,11 +25,12 @@ class BookView(QWidget):
     stop_requested = Signal(str)
     clear_requested = Signal(str)
 
-    def __init__(self, book, controller, translator=None):
+    def __init__(self, book, controller, translator=None, debug_manager=None):
         super().__init__()
         self.book = book
         self.controller = controller
         self.translator = translator
+        self.debug_manager = debug_manager
 
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 24, 24, 24)
@@ -77,6 +79,14 @@ class BookView(QWidget):
         self.tabs.addTab(self.reader_view, "Reader")
         self.tabs.addTab(MetadataEditor(book, controller), "Metadata")
         self.tabs.addTab(GlossaryView(book, controller), "Glossary")
+
+        # Per-book debug: borrow this book's persistent DebugView from the
+        # manager so it keeps full history across reopens, like the global one.
+        self.debug_view = (
+            debug_manager.view_for(book.id) if debug_manager is not None else DebugView()
+        )
+        self.tabs.addTab(self.debug_view, "Debug")
+
         root.addWidget(self.tabs, 1)
 
     def _open_reader(self, number):
@@ -84,7 +94,12 @@ class BookView(QWidget):
         self.tabs.setCurrentWidget(self.reader_view)
 
     def _edit_overrides(self):
-        dialog = OverridesDialog(self.book, self.controller.config, self)
+        # The raw config stores the model under a provider-specific key
+        # (e.g. openrouter_model); resolve it to a plain "model" key so the
+        # dialog shows the currently selected model instead of blank.
+        global_config = dict(self.controller.config)
+        global_config["model"] = self.controller.model()
+        dialog = OverridesDialog(self.book, global_config, self)
         if dialog.exec() != QDialog.Accepted:
             return
         overrides = dialog.get_overrides()
@@ -146,6 +161,21 @@ class BookView(QWidget):
         except Exception as e:
             logger.error("Delete chapter translation failed: %s", e, exc_info=True)
             QMessageBox.critical(self, "Delete failed", str(e))
+
+    def release_debug(self):
+        """Detach the manager-owned Debug view before this BookView is deleted.
+
+        Without this, the borrowed view (a child of our tab widget) would be
+        destroyed with us and lose its history. A no-op when the view has
+        already moved to another BookView (same-book reopen) — addTab reparents
+        it there, so it is no longer in our tab list.
+        """
+        if self.debug_manager is None or self.debug_view is None:
+            return
+        idx = self.tabs.indexOf(self.debug_view)
+        if idx != -1:
+            self.tabs.removeTab(idx)
+            self.debug_view.setParent(None)
 
     def on_chapter_status(self, book_id, number, status, error):
         if book_id == self.book.id:

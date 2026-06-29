@@ -49,6 +49,7 @@ class ConfigManager:
             "reasoning_max_tokens": 0,
             "reasoning_exclude": False,
             "log_requests": True,
+            "loosen_restrictions": True,
             "context_filter_enabled": False,
             "context_filter_characters": False,
             "context_filter_places": True,

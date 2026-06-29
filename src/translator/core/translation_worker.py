@@ -54,7 +54,7 @@ class TranslationWorker(QObject):
                  providers_list=None, api_key="", epub_book=None, endpoint_config=None,
                  retries_per_provider=1, embedding_config=None,
                  toc_map=None, previous_toc_count=10,
-                 reasoning_config=None, log_requests=False):
+                 reasoning_config=None, log_requests=False, loosen_restrictions=True):
         super().__init__()
         self.output_folder = output_folder
 
@@ -91,6 +91,10 @@ class TranslationWorker(QObject):
             'exclude': False,
         }
         self.log_requests = log_requests
+        # When True, translations without the completion sentinel are accepted
+        # and fence/anchor matching decides completeness. When False, the
+        # sentinel must be present or the response is rejected and retried.
+        self.loosen_restrictions = loosen_restrictions
 
         # Endpoint configuration
         openrouter = PROVIDERS['openrouter']
@@ -579,25 +583,114 @@ class TranslationWorker(QObject):
                 self.worker_id, "red"
             )
 
+    @staticmethod
+    def _xml_unescape(text):
+        """Decode the XML entities the model is asked to emit in tag text."""
+        return (text.replace('&lt;', '<').replace('&gt;', '>')
+                    .replace('&quot;', '"').replace('&apos;', "'")
+                    .replace('&amp;', '&'))
+
+    @classmethod
+    def _xml_field(cls, block, tag):
+        """First <tag>...</tag> text inside block, unescaped (or '')."""
+        m = re.search(rf'<{tag}\b[^>]*>(.*?)</{tag}>', block, re.DOTALL)
+        return cls._xml_unescape(m.group(1).strip()) if m else ''
+
+    @staticmethod
+    def _xml_blocks(text, tag):
+        """Inner text of every <tag>...</tag> in text (repeated entries)."""
+        return re.findall(rf'<{tag}\b[^>]*>(.*?)</{tag}>', text, re.DOTALL)
+
+    def _parse_xml_metadata(self, meta_text):
+        """Parse the <metadata> XML body into the same dict shape JSON produced.
+
+        Regex-based and tolerant: a missing field becomes '' / [] rather than
+        an error, so a single malformed entry never discards the whole response.
+        A section key is only added when its wrapper tag is present, matching the
+        old behavior where absent keys skipped the corresponding update.
+        """
+        metadata = {}
+
+        if re.search(r'<named_persons\b', meta_text):
+            persons = []
+            for blk in self._xml_blocks(meta_text, 'person'):
+                original = self._xml_field(blk, 'original')
+                first_name = self._xml_field(blk, 'first_name')
+                if not original and not first_name:
+                    continue
+                mid = re.search(r'<middle_names\b[^>]*>(.*?)</middle_names>', blk, re.DOTALL)
+                middle_names = (
+                    [self._xml_unescape(m.strip())
+                     for m in self._xml_blocks(mid.group(1), 'middle_name') if m.strip()]
+                    if mid else []
+                )
+                persons.append({
+                    'original': original,
+                    'first_name': first_name,
+                    'middle_names': middle_names,
+                    'last_name': self._xml_field(blk, 'last_name'),
+                    'gender': self._xml_field(blk, 'gender') or 'not_clear',
+                })
+            metadata['named_persons'] = persons
+
+        if re.search(r'<places\b', meta_text):
+            metadata['places'] = [
+                {'original': o, 'translated': t}
+                for blk in self._xml_blocks(meta_text, 'place')
+                for o, t in [(self._xml_field(blk, 'original'), self._xml_field(blk, 'translated'))]
+                if o and t
+            ]
+
+        if re.search(r'<terms\b', meta_text):
+            terms = []
+            for blk in self._xml_blocks(meta_text, 'term'):
+                o, t = self._xml_field(blk, 'original'), self._xml_field(blk, 'translated')
+                if o and t:
+                    terms.append({
+                        'original': o,
+                        'translated': t,
+                        'category': self._xml_field(blk, 'category') or 'other',
+                    })
+            metadata['terms'] = terms
+
+        if re.search(r'<notes\b', meta_text):
+            notes = []
+            for blk in self._xml_blocks(meta_text, 'note'):
+                key = self._xml_field(blk, 'key')
+                if key:
+                    notes.append({
+                        'action': self._xml_field(blk, 'action') or 'add',
+                        'key': key,
+                        'note': self._xml_field(blk, 'text'),
+                    })
+            metadata['notes'] = notes
+
+        if re.search(r'<toc_entries\b', meta_text):
+            metadata['toc_entries'] = [
+                {'original': o, 'translated': t}
+                for blk in self._xml_blocks(meta_text, 'toc_entry')
+                for o, t in [(self._xml_field(blk, 'original'), self._xml_field(blk, 'translated'))]
+                if o and t
+            ]
+
+        return metadata
+
     def extract_response_data(self, response_text):
-        """Extract translation and metadata from the XML-tagged response.
+        """Extract translation and metadata from the model response.
 
         Expected format:
-            <english_language_chunk>
-            ...translated markdown...
-            </english_language_chunk>
             <metadata>
-            {"named_persons": [...], ...}
+              <named_persons><person>...</person></named_persons>
+              ...
             </metadata>
+            (translated markdown, ending with the completion sentinel)
+
+        The translation is the response text with the <metadata> block removed.
+        The completion sentinel (::: {.epub-translate-complete}) at the end of
+        the translation confirms the model finished; its absence is handled by
+        the caller (loosen_restrictions setting + fence/anchor validation).
         """
         result = {}
-
-        # Extract <english_language_chunk> block
-        trans_match = re.search(
-            r'<english_language_chunk>(.*?)</english_language_chunk>', response_text, re.DOTALL
-        )
-        if trans_match:
-            result['translation'] = trans_match.group(1).strip()
 
         # Extract <metadata> block
         meta_match = re.search(
@@ -606,22 +699,32 @@ class TranslationWorker(QObject):
         if meta_match:
             meta_text = meta_match.group(1).strip()
             try:
-                # Try stripping markdown code fences if present
-                meta_text = re.sub(r'^```(?:json)?\s*', '', meta_text, flags=re.MULTILINE)
-                meta_text = re.sub(r'^```\s*$', '', meta_text, flags=re.MULTILINE)
-                meta_text = meta_text.strip()
-                metadata = json.loads(meta_text)
-                # The <english_language_chunk> tag is authoritative for the
-                # translated text. If a model ever echoes a stray "translation"
-                # key in the metadata JSON, never let it clobber the translation
-                # already extracted from the tag.
-                if 'translation' in result:
-                    metadata.pop('translation', None)
-                result.update(metadata)
-            except json.JSONDecodeError as e:
+                result.update(self._parse_xml_metadata(meta_text))
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
                 self.update_progress.emit(
-                    f"\nMetadata JSON Parse Error: {str(e)}\n", self.worker_id, "red"
+                    f"\nMetadata XML Parse Error: {str(e)}\n", self.worker_id, "red"
                 )
+
+        # Translation = response text with the <metadata> block removed.
+        if meta_match:
+            translation = (response_text[:meta_match.start()]
+                           + response_text[meta_match.end():]).strip()
+        else:
+            translation = response_text.strip()
+
+        # If strict mode, require the sentinel; lenient accepts either way and
+        # lets the downstream fence/anchor validation decide completeness.
+        if translation:
+            has_sentinel = self._TRANSLATE_SENTINEL in translation
+            if not self.loosen_restrictions and not has_sentinel:
+                self.update_progress.emit(
+                    "\n⚠️ Response missing completion sentinel, treating as incomplete...\n",
+                    self.worker_id, "orange"
+                )
+            else:
+                result['translation'] = translation
 
         return result if 'translation' in result else None
 
@@ -641,6 +744,13 @@ class TranslationWorker(QObject):
     # ([..[..]{.cls}]{.line-break-loose1}) the INNER span matches first;
     # _mask_inline_spans then iterates to peel the outer one.
     _INLINE_SPAN_RE = re.compile(r'\[[^\[\]\n]*\]\{\.[^{}\n#]*\}')
+
+    # Completion sentinel appended to every chunk before sending. The model
+    # preserves it as a structural marker; its presence in the response confirms
+    # the translation is complete. Stripped from the final output after
+    # validation. Also acts as a natural endpoint that discourages the model
+    # from inventing extra closing fences.
+    _TRANSLATE_SENTINEL = '::: {.epub-translate-complete}'
 
     # Tate-chu-yoko inline spans: [text]{.tcy} (optional whitespace in the attr
     # block). .tcy only rotates short digit/punct runs upright in *vertical*
@@ -817,6 +927,11 @@ class TranslationWorker(QObject):
         # never sees them and the source_chunk used for repair matches the prompt.
         chunk = self._strip_tcy_spans(chunk)
 
+        # Append the completion sentinel. It lives inside the markdown so the
+        # model preserves it like any other structural marker. Fence validation
+        # sees it in both source and response → counts stay balanced.
+        chunk = f"{chunk}\n{self._TRANSLATE_SENTINEL}"
+
         # TOC entries are translated inline on the first chunk of a chapter
         toc_entries = None
         if chunk_index == 1 and chapter_number and chapter_number in self.toc_map:
@@ -889,7 +1004,7 @@ class TranslationWorker(QObject):
                 bundled_context_parts.append(notes_prompt.rstrip())
 
         def _format_prev_translation(text):
-            return f"<english_language_chunk>\n{text}\n</english_language_chunk>"
+            return f"<previous_translation>\n{text}\n</previous_translation>"
 
         # Add previous chapters context
         if self.send_previous and self.previous_chapter_pairs:
@@ -1026,82 +1141,103 @@ class TranslationWorker(QObject):
         return ("   (· = space, ⇥ = tab, ␍ = carriage return, ⟦FW⟧ = full-width space)\n"
                 + "\n".join(lines) + "\n")
 
-    def _build_metadata_schema(self, has_toc=False):
-        """Build the metadata JSON schema (structured fields only, not translation).
+    def _build_metadata_template(self, has_toc=False):
+        """Build the metadata XML template (structured fields only, not translation).
 
         Conditionally includes named_persons/places/terms (context_mode),
-        notes (notes_mode), and toc_entries (has_toc).
+        notes (notes_mode), and toc_entries (has_toc). Each section shows one
+        example entry element; the model repeats that element once per item.
         """
-        metadata_schema = {}
+        sections = []
 
         if self.context_mode:
-            metadata_schema["named_persons"] = [
-                {
-                    "original": "original_name",
-                    "first_name": "translated_first_name",
-                    "middle_names": ["translated_middle_name", "..."],
-                    "last_name": "translated_last_name_or_empty_string",
-                    "gender": "male/female/not_clear"
-                }
-            ]
-            metadata_schema["places"] = [
-                {
-                    "original": "original_place",
-                    "translated": "translated_place"
-                }
-            ]
-            metadata_schema["terms"] = [
-                {
-                    "original": "original_term",
-                    "translated": "translated_term",
-                    "category": "spell/weapon/skill/technique/ability/item/artifact/race/other"
-                }
-            ]
+            sections.append(
+                "  <named_persons>\n"
+                "    <person>\n"
+                "      <original>original_name</original>\n"
+                "      <first_name>translated_first_name</first_name>\n"
+                "      <middle_names>\n"
+                "        <middle_name>translated_middle_name</middle_name>\n"
+                "      </middle_names>\n"
+                "      <last_name>translated_last_name_or_empty</last_name>\n"
+                "      <gender>male/female/not_clear</gender>\n"
+                "    </person>\n"
+                "  </named_persons>"
+            )
+            sections.append(
+                "  <places>\n"
+                "    <place>\n"
+                "      <original>original_place</original>\n"
+                "      <translated>translated_place</translated>\n"
+                "    </place>\n"
+                "  </places>"
+            )
+            sections.append(
+                "  <terms>\n"
+                "    <term>\n"
+                "      <original>original_term</original>\n"
+                "      <translated>translated_term</translated>\n"
+                "      <category>spell/weapon/skill/technique/ability/item/artifact/race/other</category>\n"
+                "    </term>\n"
+                "  </terms>"
+            )
 
         if self.notes_mode:
-            metadata_schema["notes"] = [
-                {
-                    "action": "add/update/delete",
-                    "key": "short_identifier",
-                    "note": "brief_note_content (not needed for delete action)"
-                }
-            ]
+            sections.append(
+                "  <notes>\n"
+                "    <note>\n"
+                "      <action>add/update/delete</action>\n"
+                "      <key>short_identifier</key>\n"
+                "      <text>brief_note_content (omit for delete action)</text>\n"
+                "    </note>\n"
+                "  </notes>"
+            )
 
         if has_toc:
-            metadata_schema["toc_entries"] = [
-                {
-                    "original": "original_toc_title",
-                    "translated": "translated_toc_title"
-                }
-            ]
+            sections.append(
+                "  <toc_entries>\n"
+                "    <toc_entry>\n"
+                "      <original>original_toc_title</original>\n"
+                "      <translated>translated_toc_title</translated>\n"
+                "    </toc_entry>\n"
+                "  </toc_entries>"
+            )
 
-        return metadata_schema
+        return "<metadata>\n" + "\n".join(sections) + "\n</metadata>"
 
     def _build_format_instruction(self, has_toc=False):
         """Build the response-format instruction.
 
-        Two variants: XML-with-metadata, and plain XML (no context/notes/toc).
+        Two variants: with-metadata, and plain (no context/notes/toc).
+        Both tell the model to output translated markdown directly (no wrapper
+        tags). The completion sentinel at the end of the source is preserved by
+        the model as a structural marker and serves as the end-of-translation
+        signal.
         """
-        metadata_schema = self._build_metadata_schema(has_toc)
         has_metadata = self.context_mode or self.notes_mode or has_toc
 
         if has_metadata:
+            template = self._build_metadata_template(has_toc)
             return (
                 "<response_format>\n"
-                "Respond using XML tags in this order:\n"
-                "1. <metadata>...</metadata> containing a JSON object matching this schema:\n"
-                f"```json\n{json.dumps(metadata_schema, indent=2, ensure_ascii=False)}\n```\n"
-                "The metadata MUST be valid JSON. Escape every double quote inside a string "
-                "value as \\\" and every backslash as \\\\. Do not wrap titles in extra quotation "
-                "marks: render Japanese 「」 quotes as plain text without surrounding double quotes.\n"
-                "2. <english_language_chunk>...</english_language_chunk> containing the translated markdown as raw text.\n"
+                "Respond in this order:\n"
+                "1. <metadata>...</metadata> with this exact element structure:\n"
+                f"{template}\n"
+                "Repeat each entry element (<person>, <place>, <term>, ...) once per item. "
+                "Leave a section's wrapper empty (e.g. <places></places>) when it has no items. "
+                "Inside tag text escape & as &amp;, < as &lt;, > as &gt;, and render Japanese "
+                "「」 quotes as plain text.\n"
+                "2. The translated markdown directly as raw text. Do not wrap it in any tags. "
+                "Preserve every structural marker from the source, including the "
+                f"`{self._TRANSLATE_SENTINEL}` fence at the end.\n"
                 "</response_format>"
             )
 
         return (
             "<response_format>\n"
-            "Respond with the translated text inside "
-            "<english_language_chunk>...</english_language_chunk> as raw markdown.\n"
+            "Respond with the translated markdown directly as raw text. Do not wrap it in any tags. "
+            "Preserve every structural marker from the source, including the "
+            f"`{self._TRANSLATE_SENTINEL}` fence at the end.\n"
             "</response_format>"
         )
 
@@ -1120,7 +1256,7 @@ class TranslationWorker(QObject):
         parts.append(STYLE)
 
         # Metadata output fields, numbered in the order the model should produce
-        # them. The translation itself goes in the <english_language_chunk> tag
+        # them. The translation itself is output as raw markdown (no wrapper tag)
         # (described by <response_format>), never as a numbered JSON-peer field.
         field_parts = []
         n = 1
@@ -1287,6 +1423,18 @@ class TranslationWorker(QObject):
                             self.worker_id, "blue"
                         )
 
+                    # Manual stop mid-stream: discard the partial response and
+                    # bail out immediately. It must never reach extraction —
+                    # with loosen_restrictions the partial has no closing tag,
+                    # and a near-complete or marker-free fragment could pass the
+                    # fence/anchor checks and be saved as a finished chapter.
+                    if not self._is_running:
+                        self.update_progress.emit(
+                            "\n⏹️ Stopped by user; discarding partial response.\n",
+                            self.worker_id, "orange"
+                        )
+                        return None
+
                     # Try to parse the complete response
                     json_data = self.extract_response_data(current_response)
 
@@ -1395,7 +1543,7 @@ class TranslationWorker(QObject):
                                 self.worker_id, "green"
                             )
 
-                        # Emit the raw JSON response, prepending reasoning when captured
+                        # Emit the raw model response, prepending reasoning when captured
                         if reasoning_text:
                             combined_raw = (
                                 "--- REASONING ---\n"
@@ -1440,18 +1588,25 @@ class TranslationWorker(QObject):
                                     self.worker_id, "orange"
                                 )
 
-                        return json_data['translation']
+                        # Strip the completion sentinel before returning —
+                        # validation already ran with it in both source and
+                        # response so fence counts were balanced.
+                        translation = json_data['translation']
+                        idx = translation.rfind(self._TRANSLATE_SENTINEL)
+                        if idx != -1:
+                            translation = translation[:idx].rstrip()
+                        return translation
 
-                    # If we didn't get valid JSON, retry or move to next provider
+                    # If we didn't get a usable response, retry or move to next provider
                     if retry_attempt < self.retries_per_provider - 1:
                         # Still have retries left for this provider
                         source = current_provider if current_provider else endpoint_label
-                        retry_notice = f"\n⚠️ Invalid JSON response from {source}, retrying...\n"
+                        retry_notice = f"\n⚠️ Invalid response from {source}, retrying...\n"
                         self.update_progress.emit(retry_notice, self.worker_id, "orange")
                     else:
                         # No more retries for this provider, will move to next
                         if current_provider and provider_index < len(provider_list) - 1:
-                            retry_notice = f"\n⚠️ Invalid JSON response from {current_provider} after {self.retries_per_provider} attempts, moving to next provider...\n"
+                            retry_notice = f"\n⚠️ Invalid response from {current_provider} after {self.retries_per_provider} attempts, moving to next provider...\n"
                             self.update_progress.emit(retry_notice, self.worker_id, "orange")
 
                 except Exception as e:

@@ -185,6 +185,10 @@ class SettingsView(QWidget):
         self.log_requests.setChecked(bool(cfg.get("log_requests", True)))
         form.addRow(self.log_requests)
 
+        self.loosen_restrictions = QCheckBox("Loosen restrictions (accept missing closing tag)")
+        self.loosen_restrictions.setChecked(bool(cfg.get("loosen_restrictions", True)))
+        form.addRow(self.loosen_restrictions)
+
         buttons = QHBoxLayout()
         reset = QPushButton("Reset to defaults")
         reset.setObjectName("Ghost")
@@ -326,6 +330,7 @@ class SettingsView(QWidget):
         self.filter_places.setChecked(d["context_filter_places"])
         self.filter_terms.setChecked(d["context_filter_terms"])
         self.log_requests.setChecked(d["log_requests"])
+        self.loosen_restrictions.setChecked(d["loosen_restrictions"])
 
     def _save(self):
         cfg = dict(self.controller.config)
@@ -361,6 +366,7 @@ class SettingsView(QWidget):
         cfg["context_filter_places"] = self.filter_places.isChecked()
         cfg["context_filter_terms"] = self.filter_terms.isChecked()
         cfg["log_requests"] = self.log_requests.isChecked()
+        cfg["loosen_restrictions"] = self.loosen_restrictions.isChecked()
         try:
             self.controller.save_config(cfg)
             if self._on_saved is not None:

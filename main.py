@@ -11,7 +11,7 @@ from src.translator.library.translation_controller import TranslationController
 from src.translator.ui.activity_view import ActivityView
 from src.translator.ui.app_shell import AppShell
 from src.translator.ui.book_view import BookView
-from src.translator.ui.debug_view import DebugView
+from src.translator.ui.debug_view import BookDebugManager, DebugView
 from src.translator.ui.library_view import LibraryView
 from src.translator.ui.settings_view import SettingsView
 from src.translator.ui.theme import apply_theme
@@ -39,13 +39,19 @@ def main():
         activity.stop_all.connect(translator.stop_all)
         debug = DebugView()
         translator.worker_log.connect(debug.on_worker_log)
+        book_debug = BookDebugManager(translator)
         state = {"book_view": None}
 
         def open_book(book_id):
             book = controller.get_book(book_id)
             if book is None:
                 return
-            view = BookView(book, controller, translator=translator)
+            old_view = state["book_view"]
+            view = BookView(book, controller, translator=translator, debug_manager=book_debug)
+            # Detach the previous view's borrowed Debug pane so it survives the
+            # deleteLater inside open_detail (no-op if it already moved here).
+            if old_view is not None and old_view is not view:
+                old_view.release_debug()
             view.back.connect(lambda: (shell.show_library(), library.refresh()))
             view.translate_requested.connect(translator.start_translation)
             view.stop_requested.connect(translator.stop_book)

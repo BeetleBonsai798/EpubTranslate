@@ -69,3 +69,28 @@ class DebugView(QWidget):
     def clear(self):
         self.tabs.clear()
         self._panes.clear()
+
+
+class BookDebugManager:
+    """Owns one persistent DebugView per book, always capturing that book's
+    worker logs.
+
+    A book's Debug tab borrows its DebugView from here, so the view keeps its
+    full history across navigation and reopens — and keeps accumulating even
+    while the book isn't open — mirroring the always-on global Debug screen.
+    """
+
+    def __init__(self, translator=None):
+        self._views = {}  # book_id -> DebugView
+        if translator is not None:
+            translator.worker_log.connect(self._on_log)
+
+    def _on_log(self, book_id, chapter, worker_id, msg, color):
+        self.view_for(book_id).on_worker_log(book_id, chapter, worker_id, msg, color)
+
+    def view_for(self, book_id):
+        view = self._views.get(book_id)
+        if view is None:
+            view = DebugView()
+            self._views[book_id] = view
+        return view

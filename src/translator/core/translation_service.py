@@ -65,6 +65,7 @@ class TranslationService:
             "toc_map": self._source.toc_map,
             "previous_toc_count": r.get("previous_toc_count", 10),
             "log_requests": r.get("log_requests", False),
+            "loosen_restrictions": r.get("loosen_restrictions", True),
             "reasoning_config": {
                 "enabled": r.get("reasoning_enabled", False),
                 "effort": r.get("reasoning_effort", "medium"),

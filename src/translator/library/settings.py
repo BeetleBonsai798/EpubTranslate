@@ -3,15 +3,36 @@
 from typing import Any, Dict
 
 DEFAULT_OVERRIDABLE_KEYS = (
+    # Model & tuning
     "model",
     "temperature",
-    "max_tokens",
-    "chunk_tokens",
-    "context_mode",
-    "notes_mode",
-    "frequency_penalty",
     "top_p",
     "top_k",
+    "frequency_penalty",
+    "chunk_tokens",
+    "max_tokens",
+    "timeout",
+    "retries_per_provider",
+    # Reasoning
+    "reasoning_enabled",
+    "reasoning_effort",
+    "reasoning_max_tokens",
+    "reasoning_exclude",
+    # Previous context
+    "send_previous",
+    "previous_chapters",
+    "send_previous_chunks",
+    "previous_toc_count",
+    # Context & notes
+    "context_mode",
+    "notes_mode",
+    "context_filter_enabled",
+    "context_filter_characters",
+    "context_filter_places",
+    "context_filter_terms",
+    # Advanced
+    "log_requests",
+    "loosen_restrictions",
 )
 
 
