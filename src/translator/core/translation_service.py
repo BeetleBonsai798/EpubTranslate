@@ -66,6 +66,8 @@ class TranslationService:
             "previous_toc_count": r.get("previous_toc_count", 10),
             "log_requests": r.get("log_requests", False),
             "loosen_restrictions": r.get("loosen_restrictions", True),
+            "repair_attribute_blocks": r.get("repair_attribute_blocks", True),
+            "reject_structural_mismatch": r.get("reject_structural_mismatch", True),
             "reasoning_config": {
                 "enabled": r.get("reasoning_enabled", False),
                 "effort": r.get("reasoning_effort", "medium"),

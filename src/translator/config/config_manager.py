@@ -50,6 +50,8 @@ class ConfigManager:
             "reasoning_exclude": False,
             "log_requests": True,
             "loosen_restrictions": True,
+            "repair_attribute_blocks": True,
+            "reject_structural_mismatch": True,
             "context_filter_enabled": False,
             "context_filter_characters": False,
             "context_filter_places": True,

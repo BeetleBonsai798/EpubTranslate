@@ -75,6 +75,8 @@ class OverridesDialog(QDialog):
         self._section(form, "Advanced")
         self._add_bool(form, "log_requests", "Log full request to Debug", ov, bool(g.get("log_requests", True)))
         self._add_bool(form, "loosen_restrictions", "Loosen restrictions (accept missing closing tag)", ov, bool(g.get("loosen_restrictions", True)))
+        self._add_bool(form, "repair_attribute_blocks", "Repair mangled {#id .class} attribute blocks", ov, bool(g.get("repair_attribute_blocks", True)))
+        self._add_bool(form, "reject_structural_mismatch", "Reject on ::: fence / {#id} count mismatch", ov, bool(g.get("reject_structural_mismatch", True)))
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)

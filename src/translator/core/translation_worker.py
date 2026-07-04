@@ -54,7 +54,8 @@ class TranslationWorker(QObject):
                  providers_list=None, api_key="", epub_book=None, endpoint_config=None,
                  retries_per_provider=1, embedding_config=None,
                  toc_map=None, previous_toc_count=10,
-                 reasoning_config=None, log_requests=False, loosen_restrictions=True):
+                 reasoning_config=None, log_requests=False, loosen_restrictions=True,
+                 repair_attribute_blocks=True, reject_structural_mismatch=True):
         super().__init__()
         self.output_folder = output_folder
 
@@ -95,6 +96,13 @@ class TranslationWorker(QObject):
         # and fence/anchor matching decides completeness. When False, the
         # sentinel must be present or the response is rejected and retried.
         self.loosen_restrictions = loosen_restrictions
+        # When True, restore mangled {#id .class} anchor blocks by positional
+        # splice from source (equal-count content drift). When False, the
+        # model's drifted anchors are accepted untouched.
+        self.repair_attribute_blocks = repair_attribute_blocks
+        # When True, reject+retry responses whose ::: fence or {#id} anchor
+        # counts differ from source. When False, count mismatches pass through.
+        self.reject_structural_mismatch = reject_structural_mismatch
 
         # Endpoint configuration
         openrouter = PROVIDERS['openrouter']
@@ -764,36 +772,6 @@ class TranslationWorker(QObject):
     # ("Div at line N unclosed..."), wrapping the rest of the chapter.
     _DIV_FENCE_RE = re.compile(r'^:{3,}.*$', re.MULTILINE)
 
-    # Lines that consist solely of an attribute block, e.g. "{}" or "{#id .cls}".
-    # These appear when the LLM splits a fence opener like ":::: {}" across two
-    # lines — the brace part becomes a literal text paragraph in the output.
-    _BRACE_ONLY_LINE_RE = re.compile(r'^[ \t]*\{[^{}\n]*\}[ \t]*$', re.MULTILINE)
-
-    def _remove_orphan_brace_lines(self, source_chunk, translated_text):
-        """Remove brace-only lines that don't exist in the source chunk.
-
-        Returns (text, removed_count). Brace-only lines present in the source
-        (in equal number) are kept; any surplus is a fence-opener fragment the
-        LLM split off and would render as literal {…} text.
-        """
-        from collections import Counter
-        source_counts = Counter(
-            line.strip() for line in self._BRACE_ONLY_LINE_RE.findall(source_chunk)
-        )
-        removed = 0
-
-        def replace_line(match):
-            nonlocal removed
-            line = match.group(0).strip()
-            if source_counts[line] > 0:
-                source_counts[line] -= 1
-                return match.group(0)
-            removed += 1
-            return ''
-
-        repaired = self._BRACE_ONLY_LINE_RE.sub(replace_line, translated_text)
-        return repaired, removed
-
     def _repair_literal_newline_escapes(self, source_chunk, translated_text):
         """Convert literal \\n sequences into real hard line breaks.
 
@@ -810,27 +788,19 @@ class TranslationWorker(QObject):
         count = translated_text.count('\\n')
         return translated_text.replace('\\n', '\\\n'), count
 
-    def _repair_div_fences(self, source_chunk, translated_text):
-        """Restore fenced-div lines (::: {.class} / :::) the LLM altered.
+    def _validate_div_fences(self, source_chunk, translated_text):
+        """Validate that the response kept the same number of ::: fence lines.
 
-        Returns (text, status) where status is 'ok', 'repaired', or 'invalid'.
-        'invalid' means the fence count differs from the source (the model
-        dropped or invented a fence line) — there is no safe place to reinsert
-        a dropped fence, so the caller should retry.
+        Returns 'ok' or 'invalid'. 'invalid' means the fence count differs from
+        the source (the model dropped or invented a fence line) — an unbalanced
+        fence makes pandoc wrap the rest of the chapter in the div, so the
+        caller should reject the response and retry.
         """
         source_fences = self._DIV_FENCE_RE.findall(source_chunk)
         translated_fences = self._DIV_FENCE_RE.findall(translated_text)
-
-        if translated_fences == source_fences:
-            return translated_text, 'ok'
-
         if len(translated_fences) != len(source_fences):
-            return translated_text, 'invalid'
-
-        # Same count, different content: splice the originals back in order
-        fences_iter = iter(source_fences)
-        repaired = self._DIV_FENCE_RE.sub(lambda m: next(fences_iter), translated_text)
-        return repaired, 'repaired'
+            return 'invalid'
+        return 'ok'
 
     def _mask_inline_spans(self, text):
         """Replace inline class-only spans with brace-free sentinels.
@@ -1120,26 +1090,6 @@ class TranslationWorker(QObject):
         lines.append("   ──RESPONSE fences──")
         lines += [f"     [{i}] {f}" for i, f in enumerate(translated_fences)]
         return "\n".join(lines) + "\n"
-
-    @staticmethod
-    def _visualize_whitespace(s):
-        """Render invisible characters so fence diffs are readable in the log."""
-        return (s.replace('\r', '␍').replace('\t', '⇥')
-                 .replace('　', '⟦FW⟧').replace(' ', '·'))
-
-    def _describe_fence_repair(self, source_chunk, translated_text):
-        """Show which ::: fence lines were altered (same count, byte-diff)."""
-        source_fences = self._DIV_FENCE_RE.findall(source_chunk)
-        translated_fences = self._DIV_FENCE_RE.findall(translated_text)
-        lines = []
-        for i, (src, trans) in enumerate(zip(source_fences, translated_fences)):
-            if src != trans:
-                lines.append(f"   [{i}] response: \"{self._visualize_whitespace(trans)}\"")
-                lines.append(f"       source  : \"{self._visualize_whitespace(src)}\"")
-        if not lines:
-            return ""
-        return ("   (· = space, ⇥ = tab, ␍ = carriage return, ⟦FW⟧ = full-width space)\n"
-                + "\n".join(lines) + "\n")
 
     def _build_metadata_template(self, has_toc=False):
         """Build the metadata XML template (structured fields only, not translation).
@@ -1450,23 +1400,14 @@ class TranslationWorker(QObject):
                             )
                             json_data = None
 
-                    # Validate/repair fenced-div lines (::: {.class} / :::) —
-                    # an unbalanced fence makes pandoc wrap the rest of the
-                    # chapter in the div ("Div ... unclosed, closing implicitly")
+                    # Validate fenced-div lines (::: {.class} / :::) — an
+                    # unbalanced fence makes pandoc wrap the rest of the chapter
+                    # in the div ("Div ... unclosed, closing implicitly").
                     if json_data and 'translation' in json_data and source_chunk:
-                        repaired_text, fence_status = self._repair_div_fences(
+                        fence_status = self._validate_div_fences(
                             source_chunk, json_data['translation']
                         )
-                        if fence_status == 'repaired':
-                            fence_detail = self._describe_fence_repair(
-                                source_chunk, json_data['translation'])
-                            json_data['translation'] = repaired_text
-                            self.update_progress.emit(
-                                "\n🔧 Repaired altered ::: div fence lines "
-                                "(restored originals from source)\n" + fence_detail,
-                                self.worker_id, "orange"
-                            )
-                        elif fence_status == 'invalid':
+                        if fence_status == 'invalid' and self.reject_structural_mismatch:
                             self.update_progress.emit(
                                 "\n⚠️ Response dropped or invented ::: div fence lines "
                                 "(fence count mismatch with source), treating as invalid...\n"
@@ -1476,27 +1417,13 @@ class TranslationWorker(QObject):
                             )
                             json_data = None
 
-                    # Remove brace-only lines the LLM split off a fence opener
-                    # (e.g. ":::: {}" emitted as "::::" + "{}" on its own line)
-                    if json_data and 'translation' in json_data and source_chunk:
-                        repaired_text, orphan_count = self._remove_orphan_brace_lines(
-                            source_chunk, json_data['translation']
-                        )
-                        if orphan_count:
-                            json_data['translation'] = repaired_text
-                            self.update_progress.emit(
-                                f"\n🔧 Removed {orphan_count} orphan {{...}} attribute line(s) "
-                                "split off a div fence opener\n",
-                                self.worker_id, "orange"
-                            )
-
                     # Validate/repair pandoc attribute blocks ({#id .class}) —
                     # IDs are link anchors and must match the source verbatim
                     if json_data and 'translation' in json_data and source_chunk:
                         repaired_text, attr_status = self._repair_attribute_blocks(
                             source_chunk, json_data['translation']
                         )
-                        if attr_status == 'repaired':
+                        if attr_status == 'repaired' and self.repair_attribute_blocks:
                             json_data['translation'] = repaired_text
                             self.update_progress.emit(
                                 "\n🔧 Repaired translated/mangled {#id .class} attribute blocks "
@@ -1509,7 +1436,7 @@ class TranslationWorker(QObject):
                                 "(e.g. gaiji glyph images); no #id anchors affected, accepting.\n",
                                 self.worker_id, "orange"
                             )
-                        elif attr_status == 'invalid':
+                        elif attr_status == 'invalid' and self.reject_structural_mismatch:
                             self.update_progress.emit(
                                 "\n⚠️ Response dropped or invented {#id .class} attribute blocks "
                                 "(anchor count mismatch with source), treating as invalid...\n",

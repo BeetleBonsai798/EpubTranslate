@@ -33,6 +33,8 @@ DEFAULT_OVERRIDABLE_KEYS = (
     # Advanced
     "log_requests",
     "loosen_restrictions",
+    "repair_attribute_blocks",
+    "reject_structural_mismatch",
 )
 
 

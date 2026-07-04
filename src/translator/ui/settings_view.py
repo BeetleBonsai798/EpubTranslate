@@ -189,6 +189,14 @@ class SettingsView(QWidget):
         self.loosen_restrictions.setChecked(bool(cfg.get("loosen_restrictions", True)))
         form.addRow(self.loosen_restrictions)
 
+        self.repair_attribute_blocks = QCheckBox("Repair mangled {#id .class} attribute blocks")
+        self.repair_attribute_blocks.setChecked(bool(cfg.get("repair_attribute_blocks", True)))
+        form.addRow(self.repair_attribute_blocks)
+
+        self.reject_structural_mismatch = QCheckBox("Reject on ::: fence / {#id} count mismatch")
+        self.reject_structural_mismatch.setChecked(bool(cfg.get("reject_structural_mismatch", True)))
+        form.addRow(self.reject_structural_mismatch)
+
         buttons = QHBoxLayout()
         reset = QPushButton("Reset to defaults")
         reset.setObjectName("Ghost")
@@ -331,6 +339,8 @@ class SettingsView(QWidget):
         self.filter_terms.setChecked(d["context_filter_terms"])
         self.log_requests.setChecked(d["log_requests"])
         self.loosen_restrictions.setChecked(d["loosen_restrictions"])
+        self.repair_attribute_blocks.setChecked(d["repair_attribute_blocks"])
+        self.reject_structural_mismatch.setChecked(d["reject_structural_mismatch"])
 
     def _save(self):
         cfg = dict(self.controller.config)
@@ -367,6 +377,8 @@ class SettingsView(QWidget):
         cfg["context_filter_terms"] = self.filter_terms.isChecked()
         cfg["log_requests"] = self.log_requests.isChecked()
         cfg["loosen_restrictions"] = self.loosen_restrictions.isChecked()
+        cfg["repair_attribute_blocks"] = self.repair_attribute_blocks.isChecked()
+        cfg["reject_structural_mismatch"] = self.reject_structural_mismatch.isChecked()
         try:
             self.controller.save_config(cfg)
             if self._on_saved is not None:
